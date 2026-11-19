@@ -16,6 +16,7 @@ import { UserMenu } from '../components/UserMenu';
 import { ProjectsPanel } from '../components/ProjectsPanel';
 import { UserTemplatesPanel } from '../components/UserTemplatesPanel';
 import { WorkflowWorkspace } from '../components/workflow/WorkflowWorkspace';
+import { useWorkflowUi } from '../components/workflow/shared';
 import useWorkflowStore from '../store/useWorkflowStore';
 import { downloadProject } from '../workflow/codegen/download';
 import { AVAILABLE_FRAMEWORKS } from '../components/FrameworkSelectorModal';
@@ -75,6 +76,26 @@ function ScaffyAppContent() {
     useAuthStore.getState().checkAuth();
     // Workflows are saved in localStorage; load them after mount to avoid SSR hydration mismatches.
     useWorkflowStore.persist.rehydrate();
+  }, []);
+
+  // Honor cross-tab navigation requests (e.g. "New workflow for <Entity>" or "Inspect in ERD")
+  useEffect(() => {
+    return useWorkflowUi.subscribe((state) => {
+      if (state.requestedTab) {
+        setActiveTab(state.requestedTab);
+        state.consumeRequestedTab();
+      }
+      if (state.pendingEntityFocus) {
+        const targetName = state.pendingEntityFocus.toLowerCase();
+        state.consumePendingEntityFocus();
+        requestAnimationFrame(() => {
+          const target = useDiagramStore
+            .getState()
+            .nodes.find((n) => n.data.name.toLowerCase() === targetName);
+          if (target) useDiagramStore.getState().focusEntity(target.id, true);
+        });
+      }
+    });
   }, []);
 
   // Sync theme with HTML element for proper CSS variable application

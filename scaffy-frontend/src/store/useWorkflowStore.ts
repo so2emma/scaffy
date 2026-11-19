@@ -31,7 +31,7 @@ interface WorkflowState {
   highlight: RunHighlight | null;
 
   setActive: (id: string | null) => void;
-  createWorkflow: (name: string, trigger: NodeKind) => string;
+  createWorkflow: (name: string, trigger: NodeKind, initialConfig?: Partial<NodeConfig>) => string;
   addWorkflow: (wf: Workflow) => string;
   renameWorkflow: (id: string, name: string) => void;
   setDescription: (id: string, description: string) => void;
@@ -48,7 +48,8 @@ interface WorkflowState {
   onNodesChange: (changes: NodeChange[]) => void;
   onEdgesChange: (changes: EdgeChange[]) => void;
   connect: (c: Connection) => void;
-  addStep: (kind: NodeKind, target: AddStepTarget) => string | null;
+  addStep: (kind: NodeKind, target: AddStepTarget, initialConfig?: Partial<NodeConfig>) => string | null;
+  duplicateNode: (nodeId: string) => string | null;
   deleteNode: (nodeId: string) => void;
   selectNode: (nodeId: string | null) => void;
   updateConfig: (nodeId: string, patch: Partial<NodeConfig>) => void;
@@ -142,8 +143,11 @@ const useWorkflowStore = create<WorkflowState>()(
 
         setActive: (id) => set({ activeId: id, highlight: null }),
 
-        createWorkflow: (name, trigger) => {
+        createWorkflow: (name, trigger, initialConfig) => {
           const t = makeNode(trigger, { x: 0, y: 0 });
+          if (initialConfig) {
+            t.data = { ...t.data, config: { ...t.data.config, ...initialConfig } };
+          }
           const wf: Workflow = {
             id: newId('wf'),
             name,
@@ -261,7 +265,7 @@ const useWorkflowStore = create<WorkflowState>()(
           });
         },
 
-        addStep: (kind, target) => {
+        addStep: (kind, target, initialConfig) => {
           const wf = active();
           if (!wf || isTrigger(kind)) return null;
           get().snapshot();
@@ -270,6 +274,9 @@ const useWorkflowStore = create<WorkflowState>()(
           let nodes = wf.nodes.map((n) => (n.selected ? { ...n, selected: false } : n));
           let edges = [...wf.edges];
           const node = makeNode(kind);
+          if (initialConfig) {
+            node.data = { ...node.data, config: { ...node.data.config, ...initialConfig } };
+          }
           node.selected = true;
 
           let after = target.after;
@@ -306,6 +313,48 @@ const useWorkflowStore = create<WorkflowState>()(
             ),
           });
           return node.id;
+        },
+
+        duplicateNode: (nodeId) => {
+          const wf = active();
+          if (!wf) return null;
+          const orig = wf.nodes.find((n) => n.id === nodeId);
+          if (!orig || isTrigger(orig.data.kind)) return null;
+          get().snapshot();
+          const def = getNodeDef(orig.data.kind);
+          const copy: WFNode = {
+            id: newId('n'),
+            type: 'wf',
+            position: { x: orig.position.x + 56, y: orig.position.y + 44 },
+            data: {
+              kind: orig.data.kind,
+              title: `${orig.data.title} (copy)`,
+              config: clone(orig.data.config),
+            },
+            selected: true,
+          };
+          const nodes = [...wf.nodes.map((n) => (n.selected ? { ...n, selected: false } : n)), copy];
+          let edges = [...wf.edges];
+          let connected = false;
+          // For single-output steps, splice the duplicate right after the original in the chain.
+          if (def.outputs.length === 1) {
+            const handle = def.outputs[0].id;
+            const existing = outgoing(edges, orig.id, handle)[0];
+            if (existing) {
+              edges = edges.filter((e) => e.id !== existing.id);
+              edges.push(makeEdge(orig.id, handle, copy.id));
+              edges.push(makeEdge(copy.id, handle, existing.target));
+            } else {
+              edges.push(makeEdge(orig.id, handle, copy.id));
+            }
+            connected = true;
+          }
+          set({
+            workflows: get().workflows.map((w) =>
+              w.id === wf.id ? { ...w, nodes: connected ? relayout(nodes, edges) : nodes, edges, updatedAt: now() } : w,
+            ),
+          });
+          return copy.id;
         },
 
         deleteNode: (nodeId) => {

@@ -18,10 +18,12 @@ import {
   Save,
   Search,
   Upload,
+  Workflow as WorkflowIcon,
   X,
 } from 'lucide-react';
 import { timeAgo } from './ProjectsPanel';
 import { serializeWorkflowsForCloud } from '../utils/workflowCloudSync';
+import { useWorkflowUi } from './workflow/shared';
 
 interface SidebarProps {
   onGenerate: () => void;
@@ -56,6 +58,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   // Subscribe to workflow changes for cloud auto-save
   const workflows = useWorkflowStore((state) => state.workflows);
+  const openNewWorkflowForEntity = useWorkflowUi((state) => state.openNewWorkflowForEntity);
 
   const { user, currentProjectId, isCloudSaved, lastCloudSaveTime, setIsCloudSaved } =
     useAuthStore();
@@ -497,40 +500,55 @@ export const Sidebar: React.FC<SidebarProps> = ({
               const isSelected = node.id === selectedNodeId;
               const hasErr = errorTargets.has(node.data.name.toLowerCase());
               return (
-                <button
+                <div
                   key={node.id}
-                  type="button"
-                  onClick={() => focusEntity(node.id, true)}
-                  title={`Select and center on ${node.data.name}`}
-                  className={`flex w-full items-center gap-2 rounded-md border px-2.5 py-2 text-left text-sm transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
+                  className={`group flex w-full items-center gap-1 rounded-md border px-2 py-1.5 transition-colors ${
                     isSelected
                       ? 'border-accent bg-accent/10 text-content'
                       : 'border-border bg-surface-2 text-content hover:border-accent/60 hover:bg-surface-hover'
                   }`}
                 >
-                  <Database
-                    size={13}
-                    className={`shrink-0 ${hasErr ? 'text-danger' : 'text-accent'}`}
-                    aria-hidden="true"
-                  />
-                  <span
-                    className={`min-w-0 flex-1 truncate font-medium ${
-                      node.data.name ? '' : 'italic text-subtle'
-                    }`}
+                  <button
+                    type="button"
+                    onClick={() => focusEntity(node.id, true)}
+                    title={`Select and center on ${node.data.name}`}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left text-sm focus-visible:outline-2 focus-visible:outline-accent"
                   >
-                    {node.data.name || 'Unnamed Entity'}
-                  </span>
-                  {hasErr && (
-                    <AlertTriangle
-                      size={12}
-                      className="shrink-0 text-danger"
-                      aria-label="Has validation error"
+                    <Database
+                      size={13}
+                      className={`shrink-0 ${hasErr ? 'text-danger' : 'text-accent'}`}
+                      aria-hidden="true"
                     />
+                    <span
+                      className={`min-w-0 flex-1 truncate font-medium ${
+                        node.data.name ? '' : 'italic text-subtle'
+                      }`}
+                    >
+                      {node.data.name || 'Unnamed Entity'}
+                    </span>
+                    {hasErr && (
+                      <AlertTriangle
+                        size={12}
+                        className="shrink-0 text-danger"
+                        aria-label="Has validation error"
+                      />
+                    )}
+                    <span className="shrink-0 rounded bg-surface-3 px-1.5 py-0.5 font-mono text-[0.625rem] font-medium text-muted">
+                      {node.data.attributes.length}
+                    </span>
+                  </button>
+                  {node.data.name && (
+                    <button
+                      type="button"
+                      onClick={() => openNewWorkflowForEntity(node.data.name)}
+                      title={`New workflow for ${node.data.name}`}
+                      aria-label={`New workflow for ${node.data.name}`}
+                      className="shrink-0 rounded p-1 text-subtle opacity-60 transition-opacity hover:bg-surface-3 hover:text-accent group-hover:opacity-100 focus-visible:opacity-100"
+                    >
+                      <WorkflowIcon size={12} aria-hidden="true" />
+                    </button>
                   )}
-                  <span className="shrink-0 rounded bg-surface-3 px-1.5 py-0.5 font-mono text-[0.625rem] font-medium text-muted">
-                    {node.data.attributes.length}
-                  </span>
-                </button>
+                </div>
               );
             })
           )}

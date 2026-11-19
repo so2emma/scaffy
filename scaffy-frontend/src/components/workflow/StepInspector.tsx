@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, Braces, Plus, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, Braces, Check, Copy, Database, Plus, Trash2, X } from 'lucide-react';
 import type { NodeConfig, WFNode } from '../../workflow/model';
 import {
   CATEGORY_META,
@@ -9,11 +9,19 @@ import {
   getNodeDef,
   isTrigger,
   opTakesValue,
+  stripBraces,
   type FieldDef,
 } from '../../workflow/nodeDefs';
-import { scopeFor, type ErdEntity, type Issue, type ScopeVar } from '../../workflow/graph';
+import {
+  analyzeWorkflowEntities,
+  scopeFor,
+  type ErdAttribute,
+  type ErdEntity,
+  type Issue,
+  type ScopeVar,
+} from '../../workflow/graph';
 import useWorkflowStore, { useActiveWorkflow } from '../../store/useWorkflowStore';
-import { ICONS } from './shared';
+import { ICONS, useWorkflowUi } from './shared';
 
 // ───────────────────────── Variable-aware input ─────────────────────────
 
@@ -21,23 +29,67 @@ interface VarOption {
   path: string;
   label: string;
   hint: string;
+  typeBadge: string;
+}
+
+function shapeBadge(v: ScopeVar): string {
+  switch (v.shape) {
+    case 'record':
+      return v.entity || 'Record';
+    case 'list':
+      return v.entity ? `List<${v.entity}>` : 'List';
+    case 'object':
+      return 'JSON';
+    case 'response':
+      return 'HTTP';
+    case 'builtin':
+      return 'Built-in';
+    default:
+      return 'Value';
+  }
 }
 
 function varOptions(scope: ScopeVar[], entities: ErdEntity[]): VarOption[] {
   const out: VarOption[] = [];
   for (const v of scope) {
-    out.push({ path: v.name, label: v.name, hint: v.description });
+    out.push({ path: v.name, label: v.name, hint: v.description, typeBadge: shapeBadge(v) });
     const ent = v.entity && entities.find((e) => e.name === v.entity);
     if (ent && v.shape === 'record') {
-      ent.attributes.forEach((a) => out.push({ path: `${v.name}.${a.name}`, label: `${v.name}.${a.name}`, hint: a.type }));
+      ent.attributes.forEach((a) =>
+        out.push({
+          path: `${v.name}.${a.name}`,
+          label: `${v.name}.${a.name}`,
+          hint: a.type === 'Enum' && a.enumValues?.length ? a.enumValues.join(' | ') : `${ent.name}.${a.name}`,
+          typeBadge: a.type,
+        }),
+      );
     }
-    if (v.shape === 'list') out.push({ path: `${v.name}.size`, label: `${v.name}.size`, hint: 'Number of items' });
+    if (v.shape === 'list') {
+      out.push({ path: `${v.name}.size`, label: `${v.name}.size`, hint: 'Number of items', typeBadge: 'Integer' });
+    }
     if (v.shape === 'response') {
-      out.push({ path: `${v.name}.status`, label: `${v.name}.status`, hint: 'HTTP status code' });
-      out.push({ path: `${v.name}.body`, label: `${v.name}.body`, hint: 'Parsed response body' });
+      out.push({ path: `${v.name}.status`, label: `${v.name}.status`, hint: 'HTTP status code', typeBadge: 'Integer' });
+      out.push({ path: `${v.name}.body`, label: `${v.name}.body`, hint: 'Parsed response body', typeBadge: 'JSON' });
     }
   }
   return out;
+}
+
+/** Resolve a template expression like `{{record.status}}` back to its ERD attribute (for enum/boolean quick-pick). */
+function resolveTemplateAttr(
+  expr: string | undefined,
+  scope: ScopeVar[],
+  entities: ErdEntity[],
+): ErdAttribute | undefined {
+  if (!expr) return undefined;
+  const cleaned = stripBraces(expr).trim();
+  const parts = cleaned.split('.');
+  if (parts.length !== 2) return undefined;
+  const [varName, fieldName] = parts;
+  const sv = scope.find((v) => v.name === varName);
+  if (!sv?.entity) return undefined;
+  const ent = entities.find((e) => e.name === sv.entity);
+  return ent?.attributes.find((a) => a.name === fieldName);
 }
 
 const VarMenu: React.FC<{ anchor: DOMRect; options: VarOption[]; onPick: (p: string) => void; onClose: () => void }> = ({
@@ -49,15 +101,27 @@ const VarMenu: React.FC<{ anchor: DOMRect; options: VarOption[]; onPick: (p: str
   const ref = useRef<HTMLDivElement>(null);
   const [q, setQ] = useState('');
   useEffect(() => {
-    const h = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && onClose();
-    window.addEventListener('mousedown', h);
-    return () => window.removeEventListener('mousedown', h);
+    const h = (e: PointerEvent) => {
+      if (e.target instanceof Node && ref.current && !ref.current.contains(e.target)) onClose();
+    };
+    window.addEventListener('pointerdown', h, true);
+    return () => window.removeEventListener('pointerdown', h, true);
   }, [onClose]);
-  const list = options.filter((o) => o.label.toLowerCase().includes(q.toLowerCase()));
-  const left = Math.min(anchor.right - 260, window.innerWidth - 268);
-  const top = anchor.bottom + 260 > window.innerHeight ? anchor.top - 264 : anchor.bottom + 4;
+  const list = options.filter(
+    (o) =>
+      o.label.toLowerCase().includes(q.toLowerCase()) ||
+      o.typeBadge.toLowerCase().includes(q.toLowerCase()) ||
+      o.hint.toLowerCase().includes(q.toLowerCase()),
+  );
+  const menuW = 296;
+  const left = Math.max(8, Math.min(anchor.right - menuW, window.innerWidth - menuW - 8));
+  const top = anchor.bottom + 270 > window.innerHeight ? Math.max(8, anchor.top - 270) : anchor.bottom + 4;
   return createPortal(
-    <div ref={ref} className="fixed z-[110] w-[260px] overflow-hidden rounded-lg border border-border bg-surface shadow-2xl" style={{ left, top }}>
+    <div
+      ref={ref}
+      className="fixed z-[110] overflow-hidden rounded-lg border border-border bg-surface shadow-2xl"
+      style={{ left, top, width: menuW }}
+    >
       <input
         autoFocus
         value={q}
@@ -70,16 +134,22 @@ const VarMenu: React.FC<{ anchor: DOMRect; options: VarOption[]; onPick: (p: str
         aria-label="Search variables"
         className="w-full border-b border-border bg-transparent px-3 py-2 text-sm text-content outline-none placeholder:text-subtle"
       />
-      <div className="max-h-56 overflow-y-auto py-1">
-        {list.length === 0 && <div className="px-3 py-3 text-xs text-muted">No variables available here yet. Earlier steps create them.</div>}
+      <div className="scroll-thin max-h-56 overflow-y-auto py-1">
+        {list.length === 0 && (
+          <div className="px-3 py-3 text-xs text-muted">No variables available here yet. Earlier steps create them.</div>
+        )}
         {list.map((o) => (
           <button
             key={o.path}
+            type="button"
             onClick={() => onPick(o.path)}
-            className="flex w-full items-baseline justify-between gap-2 px-3 py-1 text-left hover:bg-surface-hover"
+            className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-surface-hover"
           >
-            <code className="truncate text-xs text-content">{o.label}</code>
-            <span className="shrink-0 truncate text-[0.65rem] text-muted">{o.hint}</span>
+            <code className="shrink-0 whitespace-nowrap text-xs text-content">{o.label}</code>
+            <span className="min-w-0 truncate text-[0.65rem] text-subtle">{o.hint}</span>
+            <span className="shrink-0 rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[0.6rem] font-medium text-muted">
+              {o.typeBadge}
+            </span>
           </button>
         ))}
       </div>
@@ -133,7 +203,7 @@ const VarInput: React.FC<VarInputProps> = ({ value, onChange, options, placehold
         onClick={() => setMenu(btn.current!.getBoundingClientRect())}
         className="absolute right-1 top-1 rounded p-1 text-subtle hover:bg-surface-hover hover:text-accent"
       >
-        <Braces size={13} />
+        <Braces size={13} aria-hidden="true" />
       </button>
       {menu && <VarMenu anchor={menu} options={options} onPick={insert} onClose={() => setMenu(null)} />}
     </div>
@@ -143,14 +213,20 @@ const VarInput: React.FC<VarInputProps> = ({ value, onChange, options, placehold
 // ───────────────────────── Field editors ─────────────────────────
 
 const RowButton: React.FC<{ onClick: () => void; label: string }> = ({ onClick, label }) => (
-  <button type="button" onClick={onClick} aria-label={label} title={label} className="shrink-0 rounded p-1.5 text-subtle hover:bg-danger/10 hover:text-danger">
-    <Trash2 size={13} />
+  <button
+    type="button"
+    onClick={onClick}
+    aria-label={label}
+    title={label}
+    className="shrink-0 rounded p-1.5 text-subtle hover:bg-danger/10 hover:text-danger"
+  >
+    <Trash2 size={13} aria-hidden="true" />
   </button>
 );
 
 const AddRow: React.FC<{ onClick: () => void; children: React.ReactNode }> = ({ onClick, children }) => (
   <button type="button" onClick={onClick} className="btn btn-ghost btn-sm !px-1.5 text-accent">
-    <Plus size={13} />
+    <Plus size={13} aria-hidden="true" />
     {children}
   </button>
 );
@@ -160,11 +236,12 @@ interface EditorProps {
   config: NodeConfig;
   set: (patch: Partial<NodeConfig>) => void;
   entities: ErdEntity[];
+  scope: ScopeVar[];
   vars: VarOption[];
   stateMachines?: import('../../workflow/model').StateMachine[];
 }
 
-function FieldEditor({ field, config, set, entities, vars, stateMachines = [] }: EditorProps) {
+function FieldEditor({ field, config, set, entities, scope, vars, stateMachines = [] }: EditorProps) {
   const v = config[field.key];
   const entityName = (field.entityKey ? config[field.entityKey] : config.entity) as string | undefined;
   const entity = entities.find((e) => e.name === entityName);
@@ -184,7 +261,13 @@ function FieldEditor({ field, config, set, entities, vars, stateMachines = [] }:
           multiline={field.type === 'textarea'}
         />
       ) : (
-        <input id={id} className="input" value={(v as string) ?? ''} placeholder={field.placeholder} onChange={(e) => set({ [field.key]: e.target.value })} />
+        <input
+          id={id}
+          className="input"
+          value={(v as string) ?? ''}
+          placeholder={field.placeholder}
+          onChange={(e) => set({ [field.key]: e.target.value })}
+        />
       );
     case 'number':
       return (
@@ -200,7 +283,12 @@ function FieldEditor({ field, config, set, entities, vars, stateMachines = [] }:
       );
     case 'select':
       return (
-        <select id={id} className="select" value={(v as string) ?? field.options?.[0]?.value} onChange={(e) => set({ [field.key]: e.target.value })}>
+        <select
+          id={id}
+          className="select"
+          value={(v as string) ?? field.options?.[0]?.value}
+          onChange={(e) => set({ [field.key]: e.target.value })}
+        >
           {field.options?.map((o) => (
             <option key={o.value} value={o.value}>
               {o.label}
@@ -215,7 +303,14 @@ function FieldEditor({ field, config, set, entities, vars, stateMachines = [] }:
             id={id}
             className="select"
             value={(v as string) ?? ''}
-            onChange={(e) => set({ [field.key]: e.target.value, ...(config.filters ? { filters: [] } : {}), ...(config.fields ? { fields: [] } : {}), ...(config.sortField !== undefined ? { sortField: '' } : {}) })}
+            onChange={(e) =>
+              set({
+                [field.key]: e.target.value,
+                ...(config.filters ? { filters: [] } : {}),
+                ...(config.fields ? { fields: [] } : {}),
+                ...(config.sortField !== undefined ? { sortField: '' } : {}),
+              })
+            }
           >
             <option value="">Select an entity…</option>
             {v && !entity && <option value={v as string}>{v as string} (missing)</option>}
@@ -225,12 +320,20 @@ function FieldEditor({ field, config, set, entities, vars, stateMachines = [] }:
               </option>
             ))}
           </select>
-          {entities.length === 0 && <p className="mt-1 text-xs text-warning">Your ERD has no entities yet. Add them in the ERD Designer tab.</p>}
+          {entities.length === 0 && (
+            <p className="mt-1 text-xs text-warning">Your ERD has no entities yet. Add them in the ERD Designer tab.</p>
+          )}
         </>
       );
     case 'entityField':
       return (
-        <select id={id} className="select" value={(v as string) ?? ''} onChange={(e) => set({ [field.key]: e.target.value })} disabled={!entity}>
+        <select
+          id={id}
+          className="select"
+          value={(v as string) ?? ''}
+          onChange={(e) => set({ [field.key]: e.target.value })}
+          disabled={!entity}
+        >
           <option value="">{entity ? 'None' : 'Select an entity first'}</option>
           {attrs.map((a) => (
             <option key={a.name} value={a.name}>
@@ -241,7 +344,12 @@ function FieldEditor({ field, config, set, entities, vars, stateMachines = [] }:
       );
     case 'stateMachine':
       return (
-        <select id={id} className="select" value={(v as string) ?? ''} onChange={(e) => set({ [field.key]: e.target.value, toState: '' })}>
+        <select
+          id={id}
+          className="select"
+          value={(v as string) ?? ''}
+          onChange={(e) => set({ [field.key]: e.target.value, toState: '' })}
+        >
           <option value="">Select a state machine…</option>
           {stateMachines.map((sm) => (
             <option key={sm.id} value={sm.id}>
@@ -255,7 +363,13 @@ function FieldEditor({ field, config, set, entities, vars, stateMachines = [] }:
       const sm = stateMachines.find((m) => m.id === smId);
       const states = sm?.states ?? [];
       return (
-        <select id={id} className="select" value={(v as string) ?? ''} onChange={(e) => set({ [field.key]: e.target.value })} disabled={!sm}>
+        <select
+          id={id}
+          className="select"
+          value={(v as string) ?? ''}
+          onChange={(e) => set({ [field.key]: e.target.value })}
+          disabled={!sm}
+        >
           <option value="">{sm ? 'Select a state…' : 'Select a state machine first'}</option>
           {states.map((state) => (
             <option key={state} value={state}>
@@ -267,14 +381,20 @@ function FieldEditor({ field, config, set, entities, vars, stateMachines = [] }:
     }
     case 'filters': {
       const list = config.filters ?? [];
-      const upd = (i: number, p: Partial<(typeof list)[number]>) => set({ filters: list.map((f, j) => (j === i ? { ...f, ...p } : f)) });
+      const upd = (i: number, p: Partial<(typeof list)[number]>) =>
+        set({ filters: list.map((f, j) => (j === i ? { ...f, ...p } : f)) });
       return (
         <div className="space-y-2">
           {list.length === 0 && <p className="text-xs text-muted">No filters: every record matches.</p>}
           {list.map((f, i) => (
             <div key={i} className="space-y-1.5 rounded-md border border-border bg-surface-2/50 p-2">
               <div className="flex gap-1.5">
-                <select aria-label="Filter field" className="select !py-1.5 !text-xs" value={f.field} onChange={(e) => upd(i, { field: e.target.value })}>
+                <select
+                  aria-label="Filter field"
+                  className="select !py-1.5 !text-xs"
+                  value={f.field}
+                  onChange={(e) => upd(i, { field: e.target.value })}
+                >
                   <option value="">Field…</option>
                   {attrs.map((a) => (
                     <option key={a.name} value={a.name}>
@@ -282,7 +402,12 @@ function FieldEditor({ field, config, set, entities, vars, stateMachines = [] }:
                     </option>
                   ))}
                 </select>
-                <select aria-label="Filter operator" className="select !w-28 !py-1.5 !text-xs" value={f.op} onChange={(e) => upd(i, { op: e.target.value as typeof f.op })}>
+                <select
+                  aria-label="Filter operator"
+                  className="select !w-28 !py-1.5 !text-xs"
+                  value={f.op}
+                  onChange={(e) => upd(i, { op: e.target.value as typeof f.op })}
+                >
                   {FILTER_OPS.map((o) => (
                     <option key={o.value} value={o.value}>
                       {o.label}
@@ -292,7 +417,12 @@ function FieldEditor({ field, config, set, entities, vars, stateMachines = [] }:
                 <RowButton label="Remove filter" onClick={() => set({ filters: list.filter((_, j) => j !== i) })} />
               </div>
               {opTakesValue(f.op) && (
-                <EnumAwareValue attr={attrs.find((a) => a.name === f.field)} value={f.value} onChange={(x) => upd(i, { value: x })} vars={vars} />
+                <EnumAwareValue
+                  attr={attrs.find((a) => a.name === f.field)}
+                  value={f.value}
+                  onChange={(x) => upd(i, { value: x })}
+                  vars={vars}
+                />
               )}
             </div>
           ))}
@@ -303,7 +433,8 @@ function FieldEditor({ field, config, set, entities, vars, stateMachines = [] }:
     case 'assignments': {
       const key = field.key as 'fields' | 'assignments';
       const list = (config[key] as { name: string; value: string }[]) ?? [];
-      const upd = (i: number, p: Partial<{ name: string; value: string }>) => set({ [key]: list.map((f, j) => (j === i ? { ...f, ...p } : f)) });
+      const upd = (i: number, p: Partial<{ name: string; value: string }>) =>
+        set({ [key]: list.map((f, j) => (j === i ? { ...f, ...p } : f)) });
       const byEntity = !!field.entityKey;
       const used = new Set(list.map((l) => l.name));
       return (
@@ -312,7 +443,12 @@ function FieldEditor({ field, config, set, entities, vars, stateMachines = [] }:
             <div key={i} className="space-y-1.5 rounded-md border border-border bg-surface-2/50 p-2">
               <div className="flex gap-1.5">
                 {byEntity ? (
-                  <select aria-label="Field" className="select !py-1.5 !text-xs" value={f.name} onChange={(e) => upd(i, { name: e.target.value })}>
+                  <select
+                    aria-label="Field"
+                    className="select !py-1.5 !text-xs"
+                    value={f.name}
+                    onChange={(e) => upd(i, { name: e.target.value })}
+                  >
                     <option value="">Field…</option>
                     {attrs.map((a) => (
                       <option key={a.name} value={a.name} disabled={used.has(a.name) && a.name !== f.name}>
@@ -322,64 +458,117 @@ function FieldEditor({ field, config, set, entities, vars, stateMachines = [] }:
                     ))}
                   </select>
                 ) : (
-                  <input aria-label="Variable name" className="input !py-1.5 font-mono !text-xs" value={f.name} placeholder="name" onChange={(e) => upd(i, { name: e.target.value })} />
+                  <input
+                    aria-label="Variable name"
+                    className="input !py-1.5 font-mono !text-xs"
+                    value={f.name}
+                    placeholder="name"
+                    onChange={(e) => upd(i, { name: e.target.value })}
+                  />
                 )}
                 <RowButton label="Remove" onClick={() => set({ [key]: list.filter((_, j) => j !== i) })} />
               </div>
-              <EnumAwareValue attr={byEntity ? attrs.find((a) => a.name === f.name) : undefined} value={f.value} onChange={(x) => upd(i, { value: x })} vars={vars} />
+              <EnumAwareValue
+                attr={byEntity ? attrs.find((a) => a.name === f.name) : undefined}
+                value={f.value}
+                onChange={(x) => upd(i, { value: x })}
+                vars={vars}
+              />
             </div>
           ))}
           {byEntity && !entity ? (
             <p className="text-xs text-muted">Select an entity first.</p>
           ) : (
-            <AddRow onClick={() => set({ [key]: [...list, { name: '', value: '' }] })}>{byEntity ? 'Set a field' : 'Add variable'}</AddRow>
+            <AddRow onClick={() => set({ [key]: [...list, { name: '', value: '' }] })}>
+              {byEntity ? 'Set a field' : 'Add variable'}
+            </AddRow>
           )}
         </div>
       );
     }
     case 'conditions': {
       const list = config.conditions ?? [];
-      const upd = (i: number, p: Partial<(typeof list)[number]>) => set({ conditions: list.map((f, j) => (j === i ? { ...f, ...p } : f)) });
+      const upd = (i: number, p: Partial<(typeof list)[number]>) =>
+        set({ conditions: list.map((f, j) => (j === i ? { ...f, ...p } : f)) });
       return (
         <div className="space-y-2">
-          {list.map((c, i) => (
-            <div key={i} className="space-y-1.5 rounded-md border border-border bg-surface-2/50 p-2">
-              <div className="flex items-start gap-1.5">
-                <div className="flex-1">
-                  <VarInput ariaLabel="Value to check" value={c.left} onChange={(x) => upd(i, { left: x })} options={vars} placeholder="{{record.status}}" />
-                </div>
-                <RowButton label="Remove condition" onClick={() => set({ conditions: list.filter((_, j) => j !== i) })} />
-              </div>
-              <div className="flex gap-1.5">
-                <select aria-label="Operator" className="select !w-28 !py-1.5 !text-xs" value={c.op} onChange={(e) => upd(i, { op: e.target.value as typeof c.op })}>
-                  {FILTER_OPS.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
-                </select>
-                {opTakesValue(c.op) && (
+          {list.map((c, i) => {
+            const leftAttr = resolveTemplateAttr(c.left, scope, entities);
+            return (
+              <div key={i} className="space-y-1.5 rounded-md border border-border bg-surface-2/50 p-2">
+                <div className="flex items-start gap-1.5">
                   <div className="flex-1">
-                    <VarInput ariaLabel="Compare with" value={c.right} onChange={(x) => upd(i, { right: x })} options={vars} placeholder="PAID" />
+                    <VarInput
+                      ariaLabel="Value to check"
+                      value={c.left}
+                      onChange={(x) => upd(i, { left: x })}
+                      options={vars}
+                      placeholder="{{record.status}}"
+                    />
                   </div>
-                )}
+                  <RowButton
+                    label="Remove condition"
+                    onClick={() => set({ conditions: list.filter((_, j) => j !== i) })}
+                  />
+                </div>
+                <div className="flex gap-1.5">
+                  <select
+                    aria-label="Operator"
+                    className="select !w-28 !py-1.5 !text-xs"
+                    value={c.op}
+                    onChange={(e) => upd(i, { op: e.target.value as typeof c.op })}
+                  >
+                    {FILTER_OPS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                  {opTakesValue(c.op) && (
+                    <div className="min-w-0 flex-1">
+                      <EnumAwareValue
+                        attr={leftAttr}
+                        value={c.right}
+                        onChange={(x) => upd(i, { right: x })}
+                        vars={vars}
+                        ariaLabel="Compare with"
+                        placeholder="PAID"
+                      />
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
-          <AddRow onClick={() => set({ conditions: [...list, { left: '', op: 'eq', right: '' }] })}>Add condition</AddRow>
+            );
+          })}
+          <AddRow onClick={() => set({ conditions: [...list, { left: '', op: 'eq', right: '' }] })}>
+            Add condition
+          </AddRow>
         </div>
       );
     }
     case 'headers': {
       const list = config.headers ?? [];
-      const upd = (i: number, p: Partial<(typeof list)[number]>) => set({ headers: list.map((f, j) => (j === i ? { ...f, ...p } : f)) });
+      const upd = (i: number, p: Partial<(typeof list)[number]>) =>
+        set({ headers: list.map((f, j) => (j === i ? { ...f, ...p } : f)) });
       return (
         <div className="space-y-2">
           {list.map((h, i) => (
             <div key={i} className="flex gap-1.5">
-              <input aria-label="Header name" className="input !w-32 !py-1.5 !text-xs" value={h.name} placeholder="Authorization" onChange={(e) => upd(i, { name: e.target.value })} />
+              <input
+                aria-label="Header name"
+                className="input !w-32 !py-1.5 !text-xs"
+                value={h.name}
+                placeholder="Authorization"
+                onChange={(e) => upd(i, { name: e.target.value })}
+              />
               <div className="flex-1">
-                <VarInput ariaLabel="Header value" value={h.value} onChange={(x) => upd(i, { value: x })} options={vars} placeholder="Bearer …" />
+                <VarInput
+                  ariaLabel="Header value"
+                  value={h.value}
+                  onChange={(x) => upd(i, { value: x })}
+                  options={vars}
+                  placeholder="Bearer …"
+                />
               </div>
               <RowButton label="Remove header" onClick={() => set({ headers: list.filter((_, j) => j !== i) })} />
             </div>
@@ -392,18 +581,25 @@ function FieldEditor({ field, config, set, entities, vars, stateMachines = [] }:
 }
 
 /** Value editor that offers a dropdown for enum fields and booleans, but still allows variables. */
-const EnumAwareValue: React.FC<{ attr?: { type: string; enumValues?: string[] }; value: string; onChange: (v: string) => void; vars: VarOption[] }> = ({
-  attr,
-  value,
-  onChange,
-  vars,
-}) => {
+const EnumAwareValue: React.FC<{
+  attr?: { type: string; enumValues?: string[] };
+  value: string;
+  onChange: (v: string) => void;
+  vars: VarOption[];
+  ariaLabel?: string;
+  placeholder?: string;
+}> = ({ attr, value, onChange, vars, ariaLabel = 'Value', placeholder }) => {
   const choices = attr?.type === 'Enum' ? attr.enumValues ?? [] : attr?.type === 'Boolean' ? ['true', 'false'] : null;
   const [free, setFree] = useState(false);
   if (!free && choices && choices.length && (value === '' || choices.includes(value))) {
     return (
       <div className="flex gap-1.5">
-        <select aria-label="Value" className="select !py-1.5 !text-xs" value={value} onChange={(e) => onChange(e.target.value)}>
+        <select
+          aria-label={ariaLabel}
+          className="select !py-1.5 !text-xs"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+        >
           <option value="">Choose…</option>
           {choices.map((c) => (
             <option key={c} value={c}>
@@ -411,13 +607,27 @@ const EnumAwareValue: React.FC<{ attr?: { type: string; enumValues?: string[] };
             </option>
           ))}
         </select>
-        <button type="button" className="btn btn-ghost btn-sm !px-2" title="Use a variable instead" aria-label="Use a variable instead" onClick={() => setFree(true)}>
-          <Braces size={13} />
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm !px-2"
+          title="Use a variable instead"
+          aria-label="Use a variable instead"
+          onClick={() => setFree(true)}
+        >
+          <Braces size={13} aria-hidden="true" />
         </button>
       </div>
     );
   }
-  return <VarInput ariaLabel="Value" value={value} onChange={onChange} options={vars} placeholder={attr ? attr.type : 'value or {{variable}}'} />;
+  return (
+    <VarInput
+      ariaLabel={ariaLabel}
+      value={value}
+      onChange={onChange}
+      options={vars}
+      placeholder={placeholder ?? (attr ? attr.type : 'value or {{variable}}')}
+    />
+  );
 };
 
 // ───────────────────────── Inspector ─────────────────────────
@@ -431,21 +641,40 @@ export const StepInspector: React.FC<{ node: WFNode; issues: Issue[]; entities: 
   const wf = useActiveWorkflow();
   const updateConfig = useWorkflowStore((s) => s.updateConfig);
   const updateTitle = useWorkflowStore((s) => s.updateTitle);
+  const duplicateNode = useWorkflowStore((s) => s.duplicateNode);
   const deleteNode = useWorkflowStore((s) => s.deleteNode);
   const changeTrigger = useWorkflowStore((s) => s.changeTrigger);
+  const jumpToErdEntity = useWorkflowUi((s) => s.jumpToErdEntity);
+  const [copiedPath, setCopiedPath] = useState<string | null>(null);
+
   const def = getNodeDef(node.data.kind);
   const color = CATEGORY_META[def.category].color;
   const Icon = ICONS[def.icon];
-  const vars = useMemo(() => (wf ? varOptions(scopeFor(wf, node.id), entities) : []), [wf, node.id, entities]);
+  const scope = useMemo(() => (wf ? scopeFor(wf, node.id) : []), [wf, node.id]);
+  const vars = useMemo(() => varOptions(scope, entities), [scope, entities]);
+  const entityUsage = useMemo(() => (wf ? analyzeWorkflowEntities(wf, entities) : []), [wf, entities]);
   const set = (patch: Partial<NodeConfig>) => updateConfig(node.id, patch);
   const trigger = isTrigger(node.data.kind);
   const stateMachines = wf?.stateMachines ?? [];
 
+  const copyVar = async (path: string) => {
+    try {
+      await navigator.clipboard.writeText(`{{${path}}}`);
+      setCopiedPath(path);
+      setTimeout(() => setCopiedPath((prev) => (prev === path ? null : prev)), 1200);
+    } catch {
+      /* clipboard permission denied */
+    }
+  };
+
   return (
     <div className="flex h-full flex-col">
       <div className="flex items-start gap-3 border-b border-border px-4 py-3">
-        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md" style={{ background: `${color}1f`, color }}>
-          <Icon size={16} />
+        <span
+          className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md"
+          style={{ background: `${color}1f`, color }}
+        >
+          <Icon size={16} aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
           <input
@@ -456,21 +685,64 @@ export const StepInspector: React.FC<{ node: WFNode; issues: Issue[]; entities: 
           />
           <p className="px-1 text-xs text-muted">{def.description}</p>
         </div>
-        <button onClick={onClose} aria-label="Close panel" className="rounded p-1 text-subtle hover:bg-surface-hover hover:text-content">
-          <X size={16} />
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close panel"
+          className="rounded p-1 text-subtle hover:bg-surface-hover hover:text-content"
+        >
+          <X size={16} aria-hidden="true" />
         </button>
       </div>
 
-      <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
+      <div className="scroll-thin flex-1 space-y-4 overflow-y-auto px-4 py-4">
         {issues.length > 0 && (
           <ul className="space-y-1 rounded-md border border-danger/30 bg-danger/5 p-2.5" aria-label="Problems with this step">
             {issues.map((i, k) => (
               <li key={k} className={`flex gap-1.5 text-xs ${i.level === 'error' ? 'text-danger' : 'text-warning'}`}>
-                <AlertTriangle size={12} className="mt-0.5 shrink-0" />
+                <AlertTriangle size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
                 {i.message}
               </li>
             ))}
           </ul>
+        )}
+
+        {/* ERD Entities Used compact summary */}
+        {entityUsage.length > 0 && (
+          <div className="rounded-md border border-border bg-surface-2/50 px-2.5 py-2">
+            <div className="mb-1.5 flex items-center gap-1.5 text-[0.65rem] font-semibold uppercase tracking-wider text-subtle">
+              <Database size={11} aria-hidden="true" />
+              <span>ERD entities used</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {entityUsage.map((u) => {
+                const hasWarn = !u.exists || u.missingFields.length > 0;
+                return (
+                  <button
+                    key={u.name}
+                    type="button"
+                    onClick={() => jumpToErdEntity(u.name)}
+                    title={
+                      !u.exists
+                        ? `${u.name} is missing from the ERD — click to open ERD Designer`
+                        : u.missingFields.length > 0
+                          ? `Missing fields: ${u.missingFields.join(', ')} — click to open ERD Designer`
+                          : `Inspect ${u.name} in ERD Designer`
+                    }
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[0.7rem] font-medium transition-colors ${
+                      hasWarn
+                        ? 'border-warning/45 bg-warning/10 text-warning hover:bg-warning/15'
+                        : 'border-border bg-surface text-content hover:border-accent hover:text-accent'
+                    }`}
+                  >
+                    {hasWarn && <AlertTriangle size={10} aria-hidden="true" />}
+                    <span>{u.name}</span>
+                    <ArrowUpRight size={10} className="opacity-70" aria-hidden="true" />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         )}
 
         {trigger && (
@@ -478,7 +750,12 @@ export const StepInspector: React.FC<{ node: WFNode; issues: Issue[]; entities: 
             <label className="field-label mb-1.5 block" htmlFor="trigger-kind">
               Trigger type
             </label>
-            <select id="trigger-kind" className="select" value={node.data.kind} onChange={(e) => changeTrigger(e.target.value as WFNode['data']['kind'])}>
+            <select
+              id="trigger-kind"
+              className="select"
+              value={node.data.kind}
+              onChange={(e) => changeTrigger(e.target.value as WFNode['data']['kind'])}
+            >
               {NODE_DEFS.filter((d) => isTrigger(d.kind)).map((d) => (
                 <option key={d.kind} value={d.kind}>
                   {d.label}: {d.description}
@@ -496,30 +773,75 @@ export const StepInspector: React.FC<{ node: WFNode; issues: Issue[]; entities: 
                 {f.label}
                 {f.required && <span className="text-danger"> *</span>}
               </label>
-              <FieldEditor field={f} config={node.data.config} set={set} entities={entities} vars={vars} stateMachines={stateMachines} />
+              <FieldEditor
+                field={f}
+                config={node.data.config}
+                set={set}
+                entities={entities}
+                scope={scope}
+                vars={vars}
+                stateMachines={stateMachines}
+              />
               {f.help && <p className="mt-1 text-xs text-muted">{f.help}</p>}
             </div>
           ))}
 
         {vars.length > 0 && !trigger && (
           <details className="rounded-md border border-border bg-surface-2/50 px-3 py-2 text-xs">
-            <summary className="cursor-pointer select-none font-medium text-content">Variables available here ({vars.length})</summary>
-            <ul className="mt-2 space-y-0.5">
-              {vars.map((v) => (
-                <li key={v.path} className="flex justify-between gap-2">
-                  <code className="text-content">{`{{${v.path}}}`}</code>
-                  <span className="truncate text-muted">{v.hint}</span>
-                </li>
-              ))}
+            <summary className="cursor-pointer select-none font-medium text-content">
+              Variables available here ({vars.length})
+            </summary>
+            <p className="mt-1 text-[0.68rem] text-subtle">Click any variable to copy its template token.</p>
+            <ul className="mt-2 space-y-1">
+              {vars.map((v) => {
+                const isCopied = copiedPath === v.path;
+                return (
+                  <li key={v.path}>
+                    <button
+                      type="button"
+                      onClick={() => copyVar(v.path)}
+                      title={`Copy {{${v.path}}} (${v.hint})`}
+                      className="flex w-full items-center justify-between gap-2 rounded px-1.5 py-1 text-left transition-colors hover:bg-surface-hover"
+                    >
+                      <code className="shrink-0 whitespace-nowrap font-mono text-[0.72rem] text-content">
+                        {`{{${v.path}}}`}
+                      </code>
+                      <span className="min-w-0 truncate text-[0.68rem] text-muted">{v.hint}</span>
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[0.6rem] text-subtle">
+                        {isCopied ? (
+                          <>
+                            <Check size={10} className="text-success" aria-hidden="true" />
+                            <span className="text-success">Copied</span>
+                          </>
+                        ) : (
+                          <span>{v.typeBadge}</span>
+                        )}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           </details>
         )}
       </div>
 
       {!trigger && (
-        <div className="border-t border-border px-4 py-3">
-          <button onClick={() => deleteNode(node.id)} className="btn btn-danger btn-sm w-full">
-            <Trash2 size={14} />
+        <div className="flex gap-2 border-t border-border px-4 py-3">
+          <button
+            type="button"
+            onClick={() => duplicateNode(node.id)}
+            className="btn btn-secondary btn-sm flex-1"
+          >
+            <Copy size={13} aria-hidden="true" />
+            Duplicate step
+          </button>
+          <button
+            type="button"
+            onClick={() => deleteNode(node.id)}
+            className="btn btn-danger btn-sm flex-1"
+          >
+            <Trash2 size={13} aria-hidden="true" />
             Delete step
           </button>
         </div>

@@ -1,14 +1,71 @@
-import React, { useState } from 'react';
-import { AlertTriangle, GitCommit, Plus, Trash2, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { AlertTriangle, ArrowRight, CheckCircle2, GitCommit, Plus, Trash2, X } from 'lucide-react';
 import type { StateMachine, Workflow } from '../../workflow/model';
-import type { ErdEntity, Issue } from '../../workflow/graph';
-import useWorkflowStore from '../../store/useWorkflowStore';
+import { outgoing, triggerOf, type ErdEntity, type Issue } from '../../workflow/graph';
+import { getNodeDef } from '../../workflow/nodeDefs';
+import useWorkflowStore, { type AddStepTarget } from '../../store/useWorkflowStore';
+import { useWorkflowUi } from './shared';
 
 interface StateMachinePanelProps {
   wf: Workflow;
   entities: ErdEntity[];
   issues: Issue[];
   onClose: () => void;
+}
+
+function defaultAppendTarget(wf: Workflow): AddStepTarget {
+  let cur = triggerOf(wf);
+  const seen = new Set<string>();
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    const freeOut = getNodeDef(cur.data.kind).outputs.find((o) => outgoing(wf.edges, cur!.id, o.id).length === 0);
+    if (freeOut) return { after: { nodeId: cur.id, handle: freeOut.id } };
+    const next = wf.edges.find((e) => e.source === cur!.id);
+    cur = next ? wf.nodes.find((n) => n.id === next.target) : undefined;
+  }
+  return { position: { x: 0, y: (wf.nodes.reduce((m, n) => Math.max(m, n.position.y), 0) || 0) + 160 } };
+}
+
+function nextDefaultTransition(sm: StateMachine): { from: string; to: string } {
+  const states = sm.states;
+  if (states.length === 0) return { from: '', to: '' };
+  if (states.length === 1) return { from: states[0], to: states[0] };
+  const existing = new Set(sm.transitions.map((t) => `${t.from}->${t.to}`));
+
+  // Prefer natural sequential progression first (state[0]->state[1], state[1]->state[2], ...).
+  for (let i = 0; i < states.length - 1; i++) {
+    const key = `${states[i]}->${states[i + 1]}`;
+    if (!existing.has(key)) return { from: states[i], to: states[i + 1] };
+  }
+  // Otherwise pick any unused non-self-loop pair.
+  for (const from of states) {
+    for (const to of states) {
+      if (from !== to && !existing.has(`${from}->${to}`)) {
+        return { from, to };
+      }
+    }
+  }
+  return { from: states[0], to: states[1] ?? states[0] };
+}
+
+function computeReachable(sm: StateMachine): Set<string> {
+  const reachable = new Set<string>();
+  if (!sm.initialState) return reachable;
+  const adj = new Map<string, string[]>();
+  for (const t of sm.transitions) {
+    const list = adj.get(t.from) ?? [];
+    list.push(t.to);
+    adj.set(t.from, list);
+  }
+  const queue = [sm.initialState];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (reachable.has(cur)) continue;
+    reachable.add(cur);
+    const nexts = adj.get(cur);
+    if (nexts) queue.push(...nexts);
+  }
+  return reachable;
 }
 
 export const StateMachinePanel: React.FC<StateMachinePanelProps> = ({ wf, entities, issues, onClose }) => {
@@ -42,23 +99,28 @@ export const StateMachinePanel: React.FC<StateMachinePanelProps> = ({ wf, entiti
     <div className="flex h-full flex-col">
       <div className="flex items-center gap-3 border-b border-border px-4 py-3">
         <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-indigo-500/15 text-indigo-500">
-          <GitCommit size={16} />
+          <GitCommit size={16} aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold text-content">State Machines</h2>
           <p className="text-xs text-muted">Define allowed state transitions for entities</p>
         </div>
-        <button onClick={onClose} aria-label="Close panel" className="rounded p-1 text-subtle hover:bg-surface-hover hover:text-content">
-          <X size={16} />
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close panel"
+          className="rounded p-1 text-subtle hover:bg-surface-hover hover:text-content"
+        >
+          <X size={16} aria-hidden="true" />
         </button>
       </div>
 
-      <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
+      <div className="scroll-thin flex-1 space-y-3 overflow-y-auto px-4 py-4">
         {smIssues.length > 0 && (
           <ul className="space-y-1 rounded-md border border-danger/30 bg-danger/5 p-2.5" aria-label="State machine problems">
             {smIssues.map((i, k) => (
               <li key={k} className={`flex gap-1.5 text-xs ${i.level === 'error' ? 'text-danger' : 'text-warning'}`}>
-                <AlertTriangle size={12} className="mt-0.5 shrink-0" />
+                <AlertTriangle size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
                 {i.message}
               </li>
             ))}
@@ -88,8 +150,8 @@ export const StateMachinePanel: React.FC<StateMachinePanelProps> = ({ wf, entiti
       </div>
 
       <div className="border-t border-border px-4 py-3">
-        <button onClick={handleAdd} className="btn btn-accent btn-sm w-full">
-          <Plus size={14} />
+        <button type="button" onClick={handleAdd} className="btn btn-accent btn-sm w-full">
+          <Plus size={14} aria-hidden="true" />
           Add State Machine
         </button>
       </div>
@@ -107,23 +169,39 @@ interface StateMachineEditorProps {
   onDelete: () => void;
 }
 
-const StateMachineEditor: React.FC<StateMachineEditorProps> = ({ sm, entities, expanded, onToggle, onUpdate, onDelete }) => {
+const StateMachineEditor: React.FC<StateMachineEditorProps> = ({
+  sm,
+  wf,
+  entities,
+  expanded,
+  onToggle,
+  onUpdate,
+  onDelete,
+}) => {
+  const addStep = useWorkflowStore((s) => s.addStep);
+  const selectNode = useWorkflowStore((s) => s.selectNode);
+  const setPanel = useWorkflowUi((s) => s.setPanel);
   const entity = entities.find((e) => e.name === sm.entity);
-  const field = entity?.attributes.find((a) => a.name === sm.field);
 
-  // States are derived from the chosen enum attribute in handleFieldChange.
+  const enforcingNodes = useMemo(
+    () => wf.nodes.filter((n) => n.data.kind === 'state.transition' && n.data.config.stateMachineId === sm.id),
+    [wf.nodes, sm.id],
+  );
+
+  const reachableStates = useMemo(() => computeReachable(sm), [sm]);
+
   const handleEntityChange = (entityName: string) => {
-    onUpdate({ entity: entityName, field: '', states: [], initialState: undefined });
+    onUpdate({ entity: entityName, field: '', states: [], initialState: undefined, transitions: [] });
   };
 
   const handleFieldChange = (fieldName: string) => {
     const newField = entities.find((e) => e.name === sm.entity)?.attributes.find((a) => a.name === fieldName);
     const newStates = newField?.type === 'Enum' && newField.enumValues ? newField.enumValues : [];
-    onUpdate({ field: fieldName, states: newStates, initialState: newStates[0] });
+    onUpdate({ field: fieldName, states: newStates, initialState: newStates[0], transitions: [] });
   };
 
   const handleTransitionAdd = () => {
-    onUpdate({ transitions: [...sm.transitions, { from: sm.states[0] ?? '', to: sm.states[0] ?? '' }] });
+    onUpdate({ transitions: [...sm.transitions, nextDefaultTransition(sm)] });
   };
 
   const handleTransitionUpdate = (index: number, patch: Partial<StateMachine['transitions'][number]>) => {
@@ -134,6 +212,16 @@ const StateMachineEditor: React.FC<StateMachineEditorProps> = ({ sm, entities, e
 
   const handleTransitionDelete = (index: number) => {
     onUpdate({ transitions: sm.transitions.filter((_, i) => i !== index) });
+  };
+
+  const handleAddTransitionStep = () => {
+    const defaultTo = sm.transitions[0]?.to ?? sm.states[1] ?? sm.states[0] ?? '';
+    const id = addStep('state.transition', defaultAppendTarget(wf), {
+      stateMachineId: sm.id,
+      target: '{{record}}',
+      toState: defaultTo,
+    });
+    if (id) setPanel('step');
   };
 
   return (
@@ -152,12 +240,25 @@ const StateMachineEditor: React.FC<StateMachineEditorProps> = ({ sm, entities, e
         }}
       >
         <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-medium text-content">{sm.name || 'Unnamed'}</div>
+          <div className="flex items-center gap-1.5">
+            <span className="truncate text-sm font-medium text-content">{sm.name || 'Unnamed'}</span>
+            {enforcingNodes.length > 0 ? (
+              <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-success/12 px-1.5 py-0.5 text-[0.62rem] font-medium text-success">
+                <CheckCircle2 size={10} aria-hidden="true" />
+                {enforcingNodes.length} step{enforcingNodes.length > 1 ? 's' : ''}
+              </span>
+            ) : (
+              <span className="shrink-0 rounded bg-surface-3 px-1.5 py-0.5 text-[0.62rem] text-muted">
+                Unenforced
+              </span>
+            )}
+          </div>
           <div className="truncate text-xs text-muted">
             {sm.entity && sm.field ? `${sm.entity}.${sm.field}` : 'Not configured'}
           </div>
         </div>
         <button
+          type="button"
           onClick={(e) => {
             e.stopPropagation();
             onDelete();
@@ -166,12 +267,47 @@ const StateMachineEditor: React.FC<StateMachineEditorProps> = ({ sm, entities, e
           title="Delete state machine"
           aria-label={`Delete ${sm.name}`}
         >
-          <Trash2 size={13} />
+          <Trash2 size={13} aria-hidden="true" />
         </button>
       </div>
 
       {expanded && (
         <div className="space-y-3 border-t border-border p-3">
+          {/* Enforcement status bar */}
+          <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-surface-2/60 px-2.5 py-2 text-xs">
+            {enforcingNodes.length > 0 ? (
+              <>
+                <span className="flex items-center gap-1.5 font-medium text-success">
+                  <CheckCircle2 size={13} aria-hidden="true" />
+                  Enforced by {enforcingNodes.length} transition step{enforcingNodes.length > 1 ? 's' : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    selectNode(enforcingNodes[0].id);
+                    setPanel('step');
+                  }}
+                  className="text-[0.7rem] font-medium text-accent hover:underline"
+                >
+                  Inspect step
+                </button>
+              </>
+            ) : (
+              <>
+                <span className="text-muted">Not enforced by any step yet</span>
+                <button
+                  type="button"
+                  onClick={handleAddTransitionStep}
+                  disabled={!sm.entity || !sm.field}
+                  className="btn btn-secondary btn-sm !px-2 !py-0.5 !text-[0.68rem]"
+                >
+                  <Plus size={11} aria-hidden="true" />
+                  Add step
+                </button>
+              </>
+            )}
+          </div>
+
           <div>
             <label className="field-label mb-1.5 block" htmlFor={`sm-name-${sm.id}`}>
               Name
@@ -255,10 +391,64 @@ const StateMachineEditor: React.FC<StateMachineEditorProps> = ({ sm, entities, e
                 </select>
               </div>
 
+              {/* Compact visual transition preview */}
+              <div
+                data-testid="sm-visual-preview"
+                className="space-y-2 rounded-md border border-border bg-surface-2/60 p-2.5"
+              >
+                <div className="flex items-center justify-between text-[0.65rem] font-semibold uppercase tracking-wider text-subtle">
+                  <span>State flow preview</span>
+                  <span>
+                    {sm.states.length} states · {sm.transitions.length} transitions
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {sm.states.map((state) => {
+                    const isInit = sm.initialState === state;
+                    const isUnreachable = Boolean(sm.initialState) && !reachableStates.has(state);
+                    return (
+                      <span
+                        key={state}
+                        title={
+                          isInit
+                            ? 'Initial state'
+                            : isUnreachable
+                              ? 'Unreachable from initial state'
+                              : 'Reachable state'
+                        }
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[0.68rem] font-medium ${
+                          isInit
+                            ? 'border-accent bg-accent/15 text-accent'
+                            : isUnreachable
+                              ? 'border-warning/50 bg-warning/10 text-warning'
+                              : 'border-border bg-surface text-content'
+                        }`}
+                      >
+                        {isInit && <span className="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true" />}
+                        {isUnreachable && <AlertTriangle size={10} aria-hidden="true" />}
+                        <span>{state}</span>
+                      </span>
+                    );
+                  })}
+                </div>
+                {sm.transitions.length > 0 && (
+                  <div className="space-y-1 border-t border-border/70 pt-2">
+                    {sm.transitions.map((t, i) => (
+                      <div key={i} className="flex items-center gap-1.5 font-mono text-[0.68rem] text-muted">
+                        <span className="rounded bg-surface px-1.5 py-0.5 text-content">{t.from}</span>
+                        <ArrowRight size={11} className="shrink-0 text-accent" aria-hidden="true" />
+                        <span className="rounded bg-surface px-1.5 py-0.5 text-content">{t.to}</span>
+                        {t.from === t.to && (
+                          <span className="text-[0.62rem] text-warning">(self-loop)</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div>
-                <label className="field-label mb-1.5 block">
-                  Allowed Transitions
-                </label>
+                <label className="field-label mb-1.5 block">Allowed Transitions</label>
                 <div className="space-y-2">
                   {sm.transitions.map((t, i) => (
                     <div key={i} className="flex gap-1.5 rounded-md border border-border bg-surface-2/50 p-2">
@@ -288,12 +478,13 @@ const StateMachineEditor: React.FC<StateMachineEditorProps> = ({ sm, entities, e
                         ))}
                       </select>
                       <button
+                        type="button"
                         onClick={() => handleTransitionDelete(i)}
                         className="shrink-0 rounded p-1.5 text-subtle hover:bg-danger/10 hover:text-danger"
                         aria-label="Remove transition"
                         title="Remove transition"
                       >
-                        <Trash2 size={13} />
+                        <Trash2 size={13} aria-hidden="true" />
                       </button>
                     </div>
                   ))}
@@ -301,28 +492,16 @@ const StateMachineEditor: React.FC<StateMachineEditorProps> = ({ sm, entities, e
                     <p className="text-xs text-muted">No transitions yet. Add at least one to make the state machine useful.</p>
                   )}
                   <button
+                    type="button"
                     onClick={handleTransitionAdd}
                     disabled={sm.states.length === 0}
                     className="btn btn-ghost btn-sm !px-1.5 text-accent"
                   >
-                    <Plus size={13} />
+                    <Plus size={13} aria-hidden="true" />
                     Add Transition
                   </button>
                 </div>
               </div>
-
-              <details className="rounded-md border border-border bg-surface-2/50 px-3 py-2 text-xs">
-                <summary className="cursor-pointer select-none font-medium text-content">
-                  Available States ({sm.states.length})
-                </summary>
-                <ul className="mt-2 space-y-0.5">
-                  {sm.states.map((state) => (
-                    <li key={state} className="text-content">
-                      <code>{state}</code>
-                    </li>
-                  ))}
-                </ul>
-              </details>
             </>
           )}
         </div>

@@ -4,18 +4,25 @@ import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
+  ArrowUpRight,
   Copy,
   Crosshair,
   KeyRound,
   Link2,
   Plus,
   Trash2,
+  Workflow as WorkflowIcon,
 } from 'lucide-react';
 import {
   useDiagramStore,
   Attribute,
   RelationshipConfig,
 } from '../store/useDiagramStore';
+import useWorkflowStore from '../store/useWorkflowStore';
+import { entitiesUsed } from '../workflow/simulate';
+import { triggerOf } from '../workflow/graph';
+import { getNodeDef } from '../workflow/nodeDefs';
+import { useWorkflowUi } from './workflow/shared';
 import { ATTRIBUTE_TYPES } from './EntityNode';
 import { EnumValuesInput, NumericConstraintInput } from './EnumValuesInput';
 import { EDGE_LABELS, RelationshipType, getRelationshipColor } from './RelationshipEdge';
@@ -45,6 +52,10 @@ export const EntityInspectorPanel: React.FC = () => {
   const addRelationship = useDiagramStore((state) => state.addRelationship);
   const setSelectedEdgeId = useDiagramStore((state) => state.setSelectedEdgeId);
   const setInspectorTab = useDiagramStore((state) => state.setInspectorTab);
+  const workflows = useWorkflowStore((state) => state.workflows);
+  const setActiveWorkflow = useWorkflowStore((state) => state.setActive);
+  const openNewWorkflowForEntity = useWorkflowUi((state) => state.openNewWorkflowForEntity);
+  const requestWorkflowTab = useWorkflowUi((state) => state.requestWorkflowTab);
 
   const [isAddRelOpen, setIsAddRelOpen] = useState(false);
   const [relTargetId, setRelTargetId] = useState('');
@@ -74,6 +85,9 @@ export const EntityInspectorPanel: React.FC = () => {
   const { name, tableName, attributes } = node.data;
   const entityErrors = validationErrors.filter((e) => e.target === name);
   const connectedEdges = edges.filter((e) => e.source === node.id || e.target === node.id);
+  const relatedWorkflows = name
+    ? workflows.filter((wf) => entitiesUsed(wf).includes(name))
+    : [];
 
   const handleAttrChange = (index: number, key: keyof Attribute, value: unknown) => {
     updateAttribute(node.id, index, { [key]: value } as Partial<Attribute>);
@@ -585,6 +599,54 @@ export const EntityInspectorPanel: React.FC = () => {
             })}
           </div>
         )}
+      </section>
+
+      {/* Workflows referencing this entity + quick launcher */}
+      <section className="flex flex-col gap-2.5 border-t border-border pt-4">
+        <div className="flex items-center justify-between gap-2">
+          <h4 className="section-label mb-0 flex items-center gap-1.5">
+            <WorkflowIcon size={13} aria-hidden="true" />
+            <span>Workflows ({relatedWorkflows.length})</span>
+          </h4>
+        </div>
+
+        {relatedWorkflows.length > 0 && (
+          <div className="flex flex-col gap-1.5">
+            {relatedWorkflows.map((wf) => {
+              const trig = triggerOf(wf);
+              return (
+                <button
+                  key={wf.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveWorkflow(wf.id);
+                    requestWorkflowTab();
+                  }}
+                  className="flex items-center justify-between gap-2 rounded-md border border-border bg-surface-2 px-2.5 py-2 text-left text-xs transition-colors hover:border-accent hover:bg-surface-hover"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate font-medium text-content">{wf.name}</div>
+                    <div className="truncate text-[0.68rem] text-muted">
+                      {trig ? getNodeDef(trig.data.kind).summary(trig.data.config) : 'No trigger'}
+                    </div>
+                  </div>
+                  <ArrowUpRight size={13} className="shrink-0 text-accent" aria-hidden="true" />
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        <button
+          type="button"
+          data-testid="erd-new-workflow-for-entity"
+          disabled={!name}
+          onClick={() => name && openNewWorkflowForEntity(name)}
+          className="btn btn-secondary btn-sm w-full justify-center"
+        >
+          <WorkflowIcon size={13} aria-hidden="true" />
+          <span>New workflow for {name || 'Entity'}</span>
+        </button>
       </section>
     </div>
   );

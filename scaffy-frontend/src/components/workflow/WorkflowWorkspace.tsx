@@ -550,8 +550,11 @@ export const WorkflowWorkspace: React.FC = () => {
   const panel = useWorkflowUi((s) => s.panel);
   const setPanel = useWorkflowUi((s) => s.setPanel);
   const jumpToErdEntity = useWorkflowUi((s) => s.jumpToErdEntity);
+  const pendingNewWorkflow = useWorkflowUi((s) => s.pendingNewWorkflow);
+  const consumePendingNewWorkflow = useWorkflowUi((s) => s.consumePendingNewWorkflow);
   const entities = useErdEntities();
   const [dialog, setDialog] = useState(false);
+  const isDialogOpen = dialog || Boolean(pendingNewWorkflow);
   const [collapsed, setCollapsed] = useState(false);
   const [showIssues, setShowIssues] = useState(false);
   const [showEntitiesMenu, setShowEntitiesMenu] = useState(false);
@@ -854,7 +857,18 @@ export const WorkflowWorkspace: React.FC = () => {
       </div>
 
       <StepPicker />
-      {dialog && <NewWorkflowDialog open onClose={() => setDialog(false)} />}
+      {isDialogOpen && (
+        <NewWorkflowDialog
+          key={pendingNewWorkflow ? `prefill:${pendingNewWorkflow.entity ?? ''}:${pendingNewWorkflow.trigger ?? ''}` : 'manual'}
+          open
+          initialEntity={pendingNewWorkflow?.entity}
+          initialTrigger={pendingNewWorkflow?.trigger}
+          onClose={() => {
+            setDialog(false);
+            if (pendingNewWorkflow) consumePendingNewWorkflow();
+          }}
+        />
+      )}
     </div>
   );
 };

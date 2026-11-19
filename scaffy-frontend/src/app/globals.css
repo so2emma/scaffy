@@ -299,6 +299,42 @@ body {
 }
 
 /* ------------------------------------------------------------------ */
+/* Visually hidden utility (accessible to screen readers)              */
+/* ------------------------------------------------------------------ */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* ------------------------------------------------------------------ */
+/* Viewport-aware anchored popovers (CSS Anchor Positioning + fallback)*/
+/* ------------------------------------------------------------------ */
+@supports (position-area: block-end) {
+  [popover].anchored-popover {
+    inset: auto;
+    margin: 0;
+    margin-block-start: 6px;
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+
+@supports not (position-area: block-end) {
+  [popover].anchored-popover {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* React Flow overrides - Developer-First styling                      */
 /* ------------------------------------------------------------------ */
 .react-flow__attribution {
@@ -306,32 +342,40 @@ body {
 }
 
 .react-flow__handle {
-  width: 10px !important;
-  height: 10px !important;
-  background: var(--c-primary) !important;
-  border: 2px solid var(--c-surface) !important;
-  transition: all 0.2s ease;
-  opacity: 0.8;
+  width: 9px !important;
+  height: 9px !important;
+  background: var(--c-surface) !important;
+  border: 2px solid var(--c-accent) !important;
+  transition: transform 0.15s ease, background-color 0.15s ease, opacity 0.15s ease;
+  opacity: 0.85;
 }
 
-.react-flow__handle:hover {
-  transform: scale(1.4);
+@media (hover: hover) {
+  .react-flow__handle:hover {
+    transform: scale(1.35);
+    background: var(--c-accent) !important;
+    opacity: 1;
+  }
+}
+
+.react-flow__handle.connectingfrom,
+.react-flow__handle.connectingto,
+.react-flow__handle.valid {
+  background: var(--c-accent) !important;
   opacity: 1;
-  box-shadow: 0 0 0 3px var(--c-primary);
 }
 
 .react-flow__edge-path {
   stroke-width: 2px;
-  transition: stroke-width 0.2s ease, stroke 0.2s ease;
+  transition: stroke-width 0.15s ease, stroke 0.15s ease, opacity 0.15s ease;
 }
 
 .react-flow__edge:hover .react-flow__edge-path {
-  stroke-width: 3px;
+  stroke-width: 2.75px;
 }
 
 .react-flow__edge.selected .react-flow__edge-path {
-  stroke-width: 3px;
-  filter: drop-shadow(0 0 4px currentColor);
+  stroke-width: 2.75px;
 }
 
 .react-flow__edge.animated .react-flow__edge-path {
@@ -500,6 +544,25 @@ select.select option {
 
 .animate-spin {
   animation: spin 1s linear infinite;
+}
+
+/* Respect user reduced-motion preference */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* High-contrast mode support for toolbar buttons and separators */
+@media (forced-colors: active) {
+  [role="toolbar"] button[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }
 
 /* Smooth transitions for theme switching */

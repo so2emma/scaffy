@@ -3,7 +3,8 @@ import Editor, { DiffEditor } from '@monaco-editor/react';
 import { useDiagramStore } from '../store/useDiagramStore';
 import useWorkflowStore from '../store/useWorkflowStore';
 import { generateWorkflowsSpring } from '../workflow/codegen/springBoot';
-import { API_BASE, erdEntitiesFromNodes } from '../workflow/codegen/download';
+import { API_BASE, downloadProject, erdEntitiesFromNodes } from '../workflow/codegen/download';
+import { downloadBlob, projectFolder, workflowOnlyZip } from '../workflow/codegen/package';
 import { useToast } from '../hooks/useToast';
 import {
   Terminal, RefreshCw, AlertTriangle, ChevronDown, ChevronUp,
@@ -441,7 +442,7 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
   const [isMinimized, setIsMinimized] = useState<boolean>(false);
   const [drawerHeight, setDrawerHeight] = useState<number>(420);
   const [isResizingV, setIsResizingV] = useState<boolean>(false);
-  const [treePanelWidth, setTreePanelWidth] = useState<number>(240);
+  const [treePanelWidth, setTreePanelWidth] = useState<number>(268);
   const [isResizingH, setIsResizingH] = useState<boolean>(false);
   const [copied, setCopied] = useState(false);
 
@@ -481,15 +482,37 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
     path: string;
   } | null>(null);
 
+  const rootFolderPrefix = useMemo(() => `${projectFolder(projectName)}/`, [projectName]);
+
   // Compute Spring Boot workflow files reactively whenever workflows or diagram config changes
-  const workflowFiles = useMemo<Record<string, string>>(() => {
-    if (targetFramework !== 'SPRING_BOOT' || workflows.length === 0) return {};
+  const workflowGen = useMemo(() => {
+    if (targetFramework !== 'SPRING_BOOT' || workflows.length === 0) return null;
     const erdEntities = erdEntitiesFromNodes(nodes);
     return generateWorkflowsSpring(workflows, erdEntities, {
       basePackage,
       features: enabledFeatures,
-    }).files;
+    });
   }, [targetFramework, workflows, nodes, basePackage, enabledFeatures]);
+
+  const workflowFiles = useMemo<Record<string, string>>(() => {
+    if (!workflowGen) return {};
+    const prefixed: Record<string, string> = {};
+    for (const [relPath, content] of Object.entries(workflowGen.files)) {
+      prefixed[`${rootFolderPrefix}${relPath}`] = content;
+    }
+    return prefixed;
+  }, [workflowGen, rootFolderPrefix]);
+
+  const workflowFileMeta = useMemo(() => {
+    if (!workflowGen) return {};
+    const prefixed: Record<string, (typeof workflowGen.fileMeta)[string]> = {};
+    for (const [relPath, meta] of Object.entries(workflowGen.fileMeta)) {
+      prefixed[`${rootFolderPrefix}${relPath}`] = meta;
+    }
+    return prefixed;
+  }, [workflowGen, rootFolderPrefix]);
+
+  const generatedWorkflowCount = workflowGen?.workflowCount ?? 0;
 
   const workflowFilePaths = useMemo(
     () => Object.keys(workflowFiles).sort((a, b) => a.localeCompare(b)),
@@ -602,7 +625,11 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
             basePackage,
             features: enabledFeatures,
           });
-          setCompareFiles({ ...cData, ...wfGen.files });
+          const prefixedWf: Record<string, string> = {};
+          for (const [relPath, content] of Object.entries(wfGen.files)) {
+            prefixedWf[`${rootFolderPrefix}${relPath}`] = content;
+          }
+          setCompareFiles({ ...cData, ...prefixedWf });
         } else {
           setCompareFiles(cData);
         }
@@ -612,7 +639,7 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
     } finally {
       setIsCompareFetching(false);
     }
-  }, [compareMode, compareFramework, nodes, getDiagramSchema, workflows, basePackage, enabledFeatures]);
+  }, [compareMode, compareFramework, nodes, getDiagramSchema, workflows, basePackage, enabledFeatures, rootFolderPrefix]);
 
   // Trigger preview fetch on diagram or workflow change
   useEffect(() => {
@@ -764,30 +791,22 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
     showToast(`Downloaded ${filename}`, 'success');
   }, [allFiles, activeFilePath, showToast]);
 
-  // Feature 3: Download All as ZIP
+  // Feature 3: Download All as ZIP (uses identical packaging pipeline as main Generate Code)
   const handleDownloadZip = async () => {
     setIsDownloadingZip(true);
     try {
-      const JSZip = (await import('jszip')).default;
-      const zip = new JSZip();
-
-      for (const [filePath, content] of Object.entries(allFiles)) {
-        zip.file(filePath, content);
+      if (nodes.length === 0 && workflowGen && Object.keys(workflowGen.files).length > 0) {
+        const blob = await workflowOnlyZip(workflowGen.files, projectFolder(projectName));
+        downloadBlob(blob, `${(projectName || 'scaffy').toLowerCase()}-workflows.zip`);
+        showToast(`Downloaded ${Object.keys(workflowGen.files).length} workflow file(s)`, 'success');
+      } else {
+        const r = await downloadProject(varReplacements.length > 0 ? varReplacements : undefined);
+        const wfNote = r.workflowFiles ? ` (includes ${r.workflowFiles} workflow file(s))` : '';
+        showToast(`Downloaded full project as ZIP archive${wfNote}`, 'success');
       }
-
-      const blob = await zip.generateAsync({ type: 'blob' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${projectName || 'scaffy'}-preview.zip`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      showToast('Downloaded full project as ZIP archive', 'success');
     } catch (err) {
-      console.error(err);
-      showToast('Failed to generate ZIP archive', 'error');
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(`Failed to generate ZIP archive: ${msg}`, 'error');
     } finally {
       setIsDownloadingZip(false);
     }
@@ -881,7 +900,7 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
       if (!drawer) return;
       const rect = drawer.getBoundingClientRect();
       const newWidth = e.clientX - rect.left;
-      if (newWidth >= 150 && newWidth <= 400) setTreePanelWidth(newWidth);
+      if (newWidth >= 210 && newWidth <= 420) setTreePanelWidth(newWidth);
     };
     const handleMouseUp = () => setIsResizingH(false);
     window.addEventListener('mousemove', handleMouseMove);
@@ -957,10 +976,11 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
             <span
               data-testid="preview-workflow-count"
               className="inline-flex items-center gap-1 rounded bg-accent/15 px-2 py-0.5 font-mono text-[0.68rem] font-medium text-accent"
-              title="Workflow classes & runtime files merged into preview and ZIP"
+              title={`${generatedWorkflowCount} active workflow(s) generating ${workflowFilePaths.length} file(s) under ${rootFolderPrefix}src/main/java/${basePackage.replace(/\./g, '/')}/workflow/`}
             >
               <WorkflowIcon size={11} aria-hidden="true" />
-              {workflowFilePaths.length} workflow
+              {generatedWorkflowCount} {generatedWorkflowCount === 1 ? 'workflow' : 'workflows'} · {workflowFilePaths.length}{' '}
+              {workflowFilePaths.length === 1 ? 'file' : 'files'}
             </span>
           )}
           {selectedEntityName && (
@@ -1113,7 +1133,7 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
               {/* Left Explorer & Search Panel */}
               <div
                 className="scroll-thin flex h-full shrink-0 flex-col border-r border-border bg-surface-2"
-                style={{ width: `${treePanelWidth}px`, minWidth: 150, maxWidth: 400 }}
+                style={{ width: `${treePanelWidth}px`, minWidth: 210, maxWidth: 420 }}
               >
                 {/* Search Input */}
                 {(isSearchOpen || searchQuery) && (
@@ -1145,67 +1165,87 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
                   </div>
                 )}
 
-                {/* Explorer View Tabs: 'All Files' vs Entity Specific View vs Workflows */}
+                {/* Explorer View Tabs: 'All' vs Entity Specific View vs Workflows */}
                 {!searchQuery && (
-                  <div className="scroll-thin flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-surface-2 p-2">
+                  <div
+                    role="group"
+                    aria-label="Explorer views"
+                    className="flex shrink-0 items-center gap-1 border-b border-border bg-surface-2 px-1.5 py-1.5"
+                  >
                     <button
                       type="button"
-                      className={`shrink-0 rounded-lg px-2.5 py-1 text-[0.7rem] font-semibold transition-all duration-200 ${
+                      aria-pressed={activeExplorerTab === 'all'}
+                      title="All generated project files"
+                      className={`shrink-0 rounded-md px-2 py-1 text-[0.68rem] font-semibold transition-colors ${
                         activeExplorerTab === 'all'
-                          ? 'bg-accent/20 text-accent shadow-sm'
-                          : 'text-subtle hover:bg-surface-3 hover:text-content'
+                          ? 'border-b-2 border-accent bg-accent/15 text-accent'
+                          : 'border-b-2 border-transparent text-subtle hover:bg-surface-3 hover:text-content'
                       }`}
                       onClick={() => setActiveExplorerTab('all')}
                     >
-                      All Files
+                      All
                     </button>
                     <button
                       type="button"
-                      className={`flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-[0.7rem] font-semibold transition-all duration-200 ${
+                      aria-pressed={activeExplorerTab === 'entity'}
+                      title={selectedEntityName ? `Files for ${selectedEntityName}` : 'Entity view'}
+                      className={`flex min-w-0 flex-1 items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[0.68rem] font-semibold transition-colors ${
                         activeExplorerTab === 'entity'
-                          ? 'bg-accent/20 text-accent shadow-sm'
-                          : 'text-subtle hover:bg-surface-3 hover:text-content'
+                          ? 'border-b-2 border-accent bg-accent/15 text-accent'
+                          : 'border-b-2 border-transparent text-subtle hover:bg-surface-3 hover:text-content'
                       }`}
                       onClick={() => setActiveExplorerTab('entity')}
                     >
                       {selectedEntityName ? (
                         <>
                           <span
-                            className="h-2 w-2 rounded-full shadow-sm"
+                            className="h-1.5 w-1.5 shrink-0 rounded-full"
                             style={{ backgroundColor: frameworkColor }}
+                            aria-hidden="true"
                           />
-                          <span>{selectedEntityName}</span>
+                          <span className="truncate">{selectedEntityName}</span>
                         </>
                       ) : (
-                        <span>Entity</span>
+                        <span className="truncate">Entity</span>
                       )}
                     </button>
                     {workflowFilePaths.length > 0 && (
                       <button
                         type="button"
-                        className={`flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-[0.7rem] font-semibold transition-all duration-200 ${
+                        aria-pressed={activeExplorerTab === 'workflows'}
+                        title={`${generatedWorkflowCount} workflow(s) · ${workflowFilePaths.length} generated file(s)`}
+                        className={`flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[0.68rem] font-semibold transition-colors ${
                           activeExplorerTab === 'workflows'
-                            ? 'bg-accent/20 text-accent shadow-sm'
-                            : 'text-subtle hover:bg-surface-3 hover:text-content'
+                            ? 'border-b-2 border-accent bg-accent/15 text-accent'
+                            : 'border-b-2 border-transparent text-subtle hover:bg-surface-3 hover:text-content'
                         }`}
                         onClick={() => setActiveExplorerTab('workflows')}
                       >
-                        <WorkflowIcon size={11} aria-hidden="true" />
+                        <WorkflowIcon size={11} className="shrink-0" aria-hidden="true" />
                         <span>Workflows</span>
-                        <span className="font-mono text-[0.62rem] opacity-80">{workflowFilePaths.length}</span>
+                        <span className="rounded bg-surface-3 px-1 font-mono text-[0.6rem] text-content">
+                          {generatedWorkflowCount}
+                        </span>
                       </button>
                     )}
                   </div>
                 )}
 
-                <div className="shrink-0 border-b border-border px-3.5 py-1.5 text-[0.65rem] font-bold tracking-widest text-subtle">
-                  {activeExplorerTab === 'all'
-                    ? 'EXPLORER'
-                    : activeExplorerTab === 'workflows'
-                    ? 'WORKFLOWS & AUTOMATION'
-                    : selectedEntityName
-                    ? `${selectedEntityName.toUpperCase()} ARCHITECTURE`
-                    : 'ENTITY VIEW'}
+                <div className="flex shrink-0 items-center justify-between border-b border-border px-3 py-1.5 text-[0.64rem] font-bold tracking-widest text-subtle">
+                  <span className="truncate">
+                    {activeExplorerTab === 'all'
+                      ? 'EXPLORER'
+                      : activeExplorerTab === 'workflows'
+                      ? 'WORKFLOWS & RUNTIME'
+                      : selectedEntityName
+                      ? `${selectedEntityName.toUpperCase()} ARCHITECTURE`
+                      : 'ENTITY VIEW'}
+                  </span>
+                  {activeExplorerTab === 'workflows' && (
+                    <span className="shrink-0 font-mono text-[0.6rem] font-normal tracking-normal text-muted">
+                      {workflowFilePaths.length} files
+                    </span>
+                  )}
                 </div>
 
                 {/* Explorer File Content List */}
@@ -1282,12 +1322,13 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
                       {workflowFilePaths.map((filePath) => {
                         const fileName = filePath.split('/').pop() ?? filePath;
                         const isActive = filePath === activeFilePath;
+                        const meta = workflowFileMeta[filePath];
                         return (
                           <button
                             key={filePath}
                             type="button"
                             data-filepath={filePath}
-                            title={filePath}
+                            title={meta ? `${filePath} — ${meta.purpose}` : filePath}
                             onClick={() => setActiveFilePath(filePath)}
                             className={`flex w-full flex-col rounded px-2 py-1.5 text-left transition-colors ${
                               isActive
@@ -1295,11 +1336,13 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
                                 : 'text-muted hover:bg-surface-2 hover:text-content'
                             }`}
                           >
-                            <span className="flex items-center gap-1.5 truncate text-[0.74rem]">
+                            <span className="flex items-center gap-1.5 truncate text-[0.73rem]">
                               {getFileIcon(fileName, filePath)}
                               <span className="truncate">{fileName}</span>
                             </span>
-                            <span className="truncate pl-4 font-mono text-[0.6rem] text-subtle">{filePath}</span>
+                            <span className="truncate pl-4 text-[0.61rem] font-normal text-subtle">
+                              {meta?.purpose ?? filePath}
+                            </span>
                           </button>
                         );
                       })}

@@ -39,7 +39,9 @@ export interface DownloadOutcome {
  * Downloads the generated project from the backend and adds workflow code (Spring Boot only).
  * Throws with the backend's message when generation fails.
  */
-export async function downloadProject(): Promise<DownloadOutcome> {
+export async function downloadProject(
+  replacements?: { from: string; to: string }[],
+): Promise<DownloadOutcome> {
   const diagram = useDiagramStore.getState();
   const schema = diagram.getDiagramSchema();
   const res = await fetch(`${API_BASE}/api/scaffold/generate`, {
@@ -52,7 +54,14 @@ export async function downloadProject(): Promise<DownloadOutcome> {
   let blob = await res.blob();
   const gen = generateAllWorkflows();
   const count = gen ? Object.keys(gen.files).length : 0;
-  if (gen && count) blob = await mergeIntoProjectZip(blob, gen.files, projectFolder(diagram.projectName));
+  if ((gen && count) || (replacements && replacements.length > 0)) {
+    blob = await mergeIntoProjectZip(
+      blob,
+      gen?.files ?? {},
+      projectFolder(diagram.projectName),
+      replacements,
+    );
+  }
   downloadBlob(blob, `${diagram.projectName.toLowerCase()}-scaffold.zip`);
   return { workflowFiles: count, skipped: gen?.skipped ?? [] };
 }

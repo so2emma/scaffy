@@ -14,6 +14,17 @@ import java.util.regex.Pattern;
 @Service
 public class ReverseEngineeringServiceImpl implements ReverseEngineeringService {
 
+    private static final Pattern CREATE_TABLE_PREFIX =
+            Pattern.compile("(?is)^CREATE\\s+(?:TEMP(?:ORARY)?\\s+|UNLOGGED\\s+)?TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?([\\w`\".]+)\\s*\\(");
+    private static final Pattern ALTER_TABLE_PREFIX =
+            Pattern.compile("(?is)^ALTER\\s+TABLE\\b");
+    private static final Pattern TABLE_CONSTRAINT_PREFIX =
+            Pattern.compile("(?i)^(?:CONSTRAINT\\s+[\\w`\"]+\\s+)?(?:UNIQUE(?:\\s+(?:KEY|INDEX))?\\s*(?:\\(|[\\w`\"]+\\s*\\()|CHECK\\s*\\(|EXCLUDE\\b|(?:FULLTEXT\\s+|SPATIAL\\s+)?(?:INDEX|KEY)\\s+[\\w`\"]*\\s*\\()");
+    private static final Pattern INLINE_REFERENCES_PATTERN =
+            Pattern.compile("(?i)\\bREFERENCES\\s+([\\w`\".]+)(?:\\s*\\(([^)]+)\\))?");
+    private static final Pattern SQL_TYPE_PATTERN =
+            Pattern.compile("^([A-Za-z_][A-Za-z0-9_]*)(?:\\s*\\(([^)]*)\\))?");
+
     @Override
     public DiagramDto parseDdl(String ddl) {
         DiagramDto diagram = new DiagramDto();
@@ -23,16 +34,22 @@ public class ReverseEngineeringServiceImpl implements ReverseEngineeringService 
         diagram.setGenerateTestStubs(false);
         diagram.setFlywayMigration(true);
 
+        if (ddl == null || ddl.isBlank()) {
+            diagram.setEntities(new ArrayList<>());
+            diagram.setRelationships(new ArrayList<>());
+            return diagram;
+        }
+
         List<EntityDto> entities = new ArrayList<>();
         List<RelationshipDto> relationships = new ArrayList<>();
 
         // Clean comments and extra statements
         String cleaned = ddl.replaceAll("(?s)/\\*.*?\\*/", "")
-                            .replaceAll("--.*?\n", "\n")
+                            .replaceAll("(?m)--[^\\r\\n]*", "")
                             .replaceAll("(?i)CREATE\\s+SEQUENCE.*?;", "")
                             .replaceAll("(?i)ALTER\\s+SEQUENCE.*?;", "");
 
-        String[] statements = cleaned.split(";");
+        List<String> statements = splitSqlStatements(cleaned);
         Map<String, EntityDto> tableToEntity = new HashMap<>();
 
         // Parse Create Table
@@ -40,7 +57,7 @@ public class ReverseEngineeringServiceImpl implements ReverseEngineeringService 
             stmt = stmt.trim();
             if (stmt.isEmpty()) continue;
 
-            if (stmt.toUpperCase().startsWith("CREATE TABLE")) {
+            if (CREATE_TABLE_PREFIX.matcher(stmt).find()) {
                 parseCreateTable(stmt, entities, tableToEntity, relationships);
             }
         }
@@ -50,7 +67,7 @@ public class ReverseEngineeringServiceImpl implements ReverseEngineeringService 
             stmt = stmt.trim();
             if (stmt.isEmpty()) continue;
 
-            if (stmt.toUpperCase().startsWith("ALTER TABLE")) {
+            if (ALTER_TABLE_PREFIX.matcher(stmt).find()) {
                 parseAlterTable(stmt, tableToEntity, relationships);
             }
         }
@@ -78,6 +95,45 @@ public class ReverseEngineeringServiceImpl implements ReverseEngineeringService 
                 rel.setFrom(actualFrom);
                 rel.setTo(actualTo);
                 validRelationships.add(rel);
+            }
+        }
+
+        // Remove scalar foreign-key attributes from entities once represented as relationships,
+        // so they do not collide with relationship field names or duplicate @JoinColumn mappings.
+        for (EntityDto entity : nonJoinEntities) {
+            if (entity.getAttributes() == null) continue;
+            Set<String> fkAttrNamesToRemove = new HashSet<>();
+            for (RelationshipDto rel : validRelationships) {
+                if (!"MANY_TO_MANY".equalsIgnoreCase(rel.getType())
+                        && rel.getFrom().equalsIgnoreCase(entity.getName())
+                        && rel.getFromField() != null) {
+                    fkAttrNamesToRemove.add(rel.getFromField().toLowerCase());
+                    fkAttrNamesToRemove.add((rel.getFromField() + "id").toLowerCase());
+                }
+            }
+            if (!fkAttrNamesToRemove.isEmpty()) {
+                entity.getAttributes().removeIf(attr ->
+                        !attr.isPrimaryKey()
+                        && attr.getName() != null
+                        && fkAttrNamesToRemove.contains(attr.getName().toLowerCase()));
+            }
+        }
+
+        // Disambiguate colliding inverse toField names on the same target entity (e.g. createdBy + modifiedBy -> Users)
+        Map<String, List<RelationshipDto>> byTargetAndToField = new HashMap<>();
+        for (RelationshipDto rel : validRelationships) {
+            if (rel.getToField() != null && !rel.getToField().isBlank()) {
+                String key = rel.getTo().toLowerCase() + "#" + rel.getToField().toLowerCase();
+                byTargetAndToField.computeIfAbsent(key, k -> new ArrayList<>()).add(rel);
+            }
+        }
+        for (List<RelationshipDto> group : byTargetAndToField.values()) {
+            if (group.size() > 1) {
+                for (RelationshipDto rel : group) {
+                    if (rel.getFromField() != null && !rel.getFromField().isBlank()) {
+                        rel.setToField(rel.getToField() + "By" + capitalize(rel.getFromField()));
+                    }
+                }
             }
         }
 
@@ -183,13 +239,87 @@ public class ReverseEngineeringServiceImpl implements ReverseEngineeringService 
 
     // --- SQL DDL Parser Helpers ---
 
+    private List<String> splitSqlStatements(String sql) {
+        List<String> statements = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        boolean inSingleQuote = false;
+        for (int i = 0; i < sql.length(); i++) {
+            char c = sql.charAt(i);
+            if (c == '\'' && (i == 0 || sql.charAt(i - 1) != '\\')) {
+                inSingleQuote = !inSingleQuote;
+            }
+            if (c == ';' && !inSingleQuote) {
+                statements.add(current.toString());
+                current.setLength(0);
+            } else {
+                current.append(c);
+            }
+        }
+        if (current.length() > 0) {
+            statements.add(current.toString());
+        }
+        return statements;
+    }
+
+    private String extractBalancedParenthesesBody(String stmt, int openParenIndex) {
+        int depth = 0;
+        boolean inSingleQuote = false;
+        for (int i = openParenIndex; i < stmt.length(); i++) {
+            char c = stmt.charAt(i);
+            if (c == '\'' && (i == 0 || stmt.charAt(i - 1) != '\\')) {
+                inSingleQuote = !inSingleQuote;
+            } else if (!inSingleQuote) {
+                if (c == '(') depth++;
+                else if (c == ')') {
+                    depth--;
+                    if (depth == 0) {
+                        return stmt.substring(openParenIndex + 1, i);
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private String stripSchemaPrefix(String identifier) {
+        if (identifier == null) return "";
+        int dotIdx = identifier.lastIndexOf('.');
+        return dotIdx >= 0 ? identifier.substring(dotIdx + 1).trim() : identifier;
+    }
+
+    private void addForeignKeyRelationship(
+            String sourceTable,
+            String fromColumn,
+            String targetTable,
+            boolean fromNullable,
+            List<RelationshipDto> relationships
+    ) {
+        String sourceShort = stripSchemaPrefix(sourceTable);
+        String targetShort = stripSchemaPrefix(targetTable);
+        if (sourceShort.isEmpty() || targetShort.isEmpty()) return;
+
+        RelationshipDto rel = new RelationshipDto();
+        rel.setFrom(capitalize(camelCase(sourceShort)));
+        rel.setTo(capitalize(camelCase(targetShort)));
+        rel.setType("MANY_TO_ONE");
+        rel.setFromField(camelCase(fromColumn.replaceAll("(?i)_id$", "")));
+        rel.setToField(getPluralFieldName(camelCase(sourceShort)));
+        rel.setFromNullable(fromNullable);
+        rel.setToNullable(true);
+        rel.setCascade(Arrays.asList("PERSIST", "MERGE"));
+        relationships.add(rel);
+    }
+
     private void parseCreateTable(String stmt, List<EntityDto> entities, Map<String, EntityDto> tableToEntity, List<RelationshipDto> relationships) {
-        Pattern tablePattern = Pattern.compile("(?i)CREATE\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?([\\w`\".]+)\\s*\\((.*)\\)", Pattern.DOTALL);
-        Matcher matcher = tablePattern.matcher(stmt);
+        Matcher matcher = CREATE_TABLE_PREFIX.matcher(stmt);
         if (!matcher.find()) return;
 
-        String tableName = cleanIdentifier(matcher.group(1));
-        String body = matcher.group(2);
+        int openParenIndex = matcher.end() - 1;
+        String body = extractBalancedParenthesesBody(stmt, openParenIndex);
+        if (body == null) return;
+
+        String rawTableName = cleanIdentifier(matcher.group(1));
+        String tableName = stripSchemaPrefix(rawTableName);
 
         EntityDto entity = new EntityDto();
         entity.setTableName(tableName);
@@ -211,7 +341,7 @@ public class ReverseEngineeringServiceImpl implements ReverseEngineeringService 
                 primaryKeyColumns.addAll(extractConstraintColumns(line));
                 continue;
             } else if (upperLine.startsWith("CONSTRAINT") && upperLine.contains("PRIMARY KEY")) {
-                primaryKeyColumns.addAll(extractConstraintColumns(line.substring(line.indexOf("PRIMARY KEY"))));
+                primaryKeyColumns.addAll(extractConstraintColumns(line.substring(upperLine.indexOf("PRIMARY KEY"))));
                 continue;
             }
 
@@ -221,32 +351,39 @@ public class ReverseEngineeringServiceImpl implements ReverseEngineeringService 
                 continue;
             }
 
+            // Skip other table-level constraints and index clauses (UNIQUE, CHECK, INDEX, KEY, EXCLUDE)
+            if (TABLE_CONSTRAINT_PREFIX.matcher(line).find()) {
+                continue;
+            }
+
             // Column-level definition
             String[] parts = line.split("\\s+", 2);
             if (parts.length < 2) continue;
 
             String colName = cleanIdentifier(parts[0]);
-            String rest = parts[1];
-            String typeStr = rest.split("\\s+")[0].replaceAll("\\(.*\\)", "");
+            String rest = parts[1].trim();
+            Matcher typeMatcher = SQL_TYPE_PATTERN.matcher(rest);
+            boolean hasTypeMatch = typeMatcher.find();
+            String typeStr = hasTypeMatch ? typeMatcher.group(1) : rest.split("\\s+")[0];
+            String typeArgs = hasTypeMatch ? typeMatcher.group(2) : null;
 
             AttributeDto attr = new AttributeDto();
             attr.setName(camelCase(colName));
 
             String upperRest = rest.toUpperCase();
-            if (upperRest.startsWith("ENUM")) {
+            if ("ENUM".equalsIgnoreCase(typeStr)) {
                 attr.setType("Enum");
                 List<String> enumValues = new ArrayList<>();
-                int openIndex = rest.indexOf("(");
-                int closeIndex = rest.indexOf(")");
-                if (openIndex != -1 && closeIndex != -1 && closeIndex > openIndex) {
-                    String enumBody = rest.substring(openIndex + 1, closeIndex);
+                if (typeArgs != null) {
                     Pattern valPattern = Pattern.compile("'([^']+)'");
-                    Matcher valMatcher = valPattern.matcher(enumBody);
+                    Matcher valMatcher = valPattern.matcher(typeArgs);
                     while (valMatcher.find()) {
                         enumValues.add(valMatcher.group(1));
                     }
                 }
                 attr.setEnumValues(enumValues);
+            } else if ("TINYINT".equalsIgnoreCase(typeStr) && typeArgs != null && "1".equals(typeArgs.trim())) {
+                attr.setType("Boolean");
             } else {
                 attr.setType(mapSqlTypeToJava(typeStr));
             }
@@ -259,6 +396,13 @@ public class ReverseEngineeringServiceImpl implements ReverseEngineeringService 
             attr.setNullable(!upperRest.contains("NOT NULL"));
             attr.setUnique(upperRest.contains("UNIQUE"));
 
+            // Parse inline column-level REFERENCES target_table(col)
+            Matcher inlineRefMatcher = INLINE_REFERENCES_PATTERN.matcher(rest);
+            if (inlineRefMatcher.find()) {
+                String targetTable = cleanIdentifier(inlineRefMatcher.group(1));
+                addForeignKeyRelationship(tableName, colName, targetTable, !upperRest.contains("NOT NULL"), relationships);
+            }
+
             // Check validation size
             ValidationConfigDto val = new ValidationConfigDto();
             boolean hasVal = false;
@@ -266,16 +410,10 @@ public class ReverseEngineeringServiceImpl implements ReverseEngineeringService 
                 val.setRequired(true);
                 hasVal = true;
             }
-            if (rest.contains("(") && rest.contains(")")) {
-                Pattern sizePattern = Pattern.compile("\\((\\d+)\\)");
-                Matcher sizeMatcher = sizePattern.matcher(rest);
-                if (sizeMatcher.find()) {
-                    int size = Integer.parseInt(sizeMatcher.group(1));
-                    if (typeStr.equalsIgnoreCase("VARCHAR") || typeStr.equalsIgnoreCase("CHAR") || typeStr.equalsIgnoreCase("TEXT")) {
-                        val.setMaxSize(size);
-                        hasVal = true;
-                    }
-                }
+            if (typeArgs != null && typeArgs.trim().matches("\\d+")
+                    && (typeStr.equalsIgnoreCase("VARCHAR") || typeStr.equalsIgnoreCase("CHAR") || typeStr.equalsIgnoreCase("TEXT"))) {
+                val.setMaxSize(Integer.parseInt(typeArgs.trim()));
+                hasVal = true;
             }
 
             if (hasVal) {
@@ -289,10 +427,11 @@ public class ReverseEngineeringServiceImpl implements ReverseEngineeringService 
             }
         }
 
-        // Apply table-level PKs
+        // Apply table-level PKs (match case-insensitively by camelCase attribute name)
         for (AttributeDto attr : attributes) {
-            String colName = snakeCase(attr.getName());
-            if (primaryKeyColumns.contains(colName)) {
+            boolean matchesPk = primaryKeyColumns.stream()
+                    .anyMatch(pk -> camelCase(pk).equalsIgnoreCase(attr.getName()));
+            if (matchesPk) {
                 attr.setPrimaryKey(true);
                 attr.setNullable(false);
             }
@@ -300,30 +439,21 @@ public class ReverseEngineeringServiceImpl implements ReverseEngineeringService 
 
         entity.setAttributes(attributes);
         entities.add(entity);
+        tableToEntity.put(rawTableName, entity);
         tableToEntity.put(tableName, entity);
     }
 
     private void parseAlterTable(String stmt, Map<String, EntityDto> tableToEntity, List<RelationshipDto> relationships) {
         // ALTER TABLE books ADD FOREIGN KEY (author_id) REFERENCES authors(id)
-        Pattern alterPattern = Pattern.compile("(?i)ALTER\\s+TABLE\\s+([\\w`\".]+)\\s+ADD\\s+(?:CONSTRAINT\\s+\\w+\\s+)?FOREIGN\\s+KEY\\s*\\(([\\w`\"\\s,]+)\\)\\s*REFERENCES\\s*([\\w`\".]+)\\s*\\(([\\w`\"\\s,]+)\\)", Pattern.DOTALL);
+        Pattern alterPattern = Pattern.compile("(?i)ALTER\\s+TABLE\\s+([\\w`\".]+)\\s+ADD\\s+(?:CONSTRAINT\\s+[\\w`\"]+\\s+)?FOREIGN\\s+KEY\\s*\\(([\\w`\"\\s,]+)\\)\\s*REFERENCES\\s*([\\w`\".]+)\\s*\\(([\\w`\"\\s,]+)\\)", Pattern.DOTALL);
         Matcher matcher = alterPattern.matcher(stmt);
         if (!matcher.find()) return;
 
         String sourceTable = cleanIdentifier(matcher.group(1));
-        String fromCol = cleanIdentifier(matcher.group(2));
+        String fromCol = cleanIdentifier(matcher.group(2).split(",")[0]);
         String targetTable = cleanIdentifier(matcher.group(3));
 
-        RelationshipDto rel = new RelationshipDto();
-        rel.setFrom(capitalize(camelCase(sourceTable)));
-        rel.setTo(capitalize(camelCase(targetTable)));
-        rel.setType("MANY_TO_ONE");
-        rel.setFromField(camelCase(fromCol.replaceAll("(?i)_id$", "")));
-        rel.setToField(getPluralFieldName(camelCase(sourceTable)));
-        rel.setFromNullable(true);
-        rel.setToNullable(true);
-        rel.setCascade(Arrays.asList("PERSIST", "MERGE"));
-
-        relationships.add(rel);
+        addForeignKeyRelationship(sourceTable, fromCol, targetTable, true, relationships);
     }
 
     private void parseTableLevelForeignKey(String sourceTable, String line, List<RelationshipDto> relationships) {
@@ -331,20 +461,10 @@ public class ReverseEngineeringServiceImpl implements ReverseEngineeringService 
         Matcher matcher = fkPattern.matcher(line);
         if (!matcher.find()) return;
 
-        String fromCol = cleanIdentifier(matcher.group(1));
+        String fromCol = cleanIdentifier(matcher.group(1).split(",")[0]);
         String targetTable = cleanIdentifier(matcher.group(2));
 
-        RelationshipDto rel = new RelationshipDto();
-        rel.setFrom(capitalize(camelCase(sourceTable)));
-        rel.setTo(capitalize(camelCase(targetTable)));
-        rel.setType("MANY_TO_ONE");
-        rel.setFromField(camelCase(fromCol.replaceAll("(?i)_id$", "")));
-        rel.setToField(getPluralFieldName(camelCase(sourceTable)));
-        rel.setFromNullable(!line.toUpperCase().contains("NOT NULL"));
-        rel.setToNullable(true);
-        rel.setCascade(Arrays.asList("PERSIST", "MERGE"));
-
-        relationships.add(rel);
+        addForeignKeyRelationship(sourceTable, fromCol, targetTable, !line.toUpperCase().contains("NOT NULL"), relationships);
     }
 
     private boolean isLikelyJoinTable(EntityDto entity) {
@@ -401,13 +521,18 @@ public class ReverseEngineeringServiceImpl implements ReverseEngineeringService 
     private List<String> splitByCommaOutsideParentheses(String body) {
         List<String> result = new ArrayList<>();
         int depth = 0;
+        boolean inSingleQuote = false;
         StringBuilder current = new StringBuilder();
         for (int i = 0; i < body.length(); i++) {
             char c = body.charAt(i);
-            if (c == '(') depth++;
-            else if (c == ')') depth--;
+            if (c == '\'' && (i == 0 || body.charAt(i - 1) != '\\')) {
+                inSingleQuote = !inSingleQuote;
+            } else if (!inSingleQuote) {
+                if (c == '(') depth++;
+                else if (c == ')') depth--;
+            }
 
-            if (c == ',' && depth == 0) {
+            if (c == ',' && depth == 0 && !inSingleQuote) {
                 result.add(current.toString());
                 current = new StringBuilder();
             } else {
@@ -435,14 +560,18 @@ public class ReverseEngineeringServiceImpl implements ReverseEngineeringService 
 
     private String mapSqlTypeToJava(String sqlType) {
         sqlType = sqlType.toUpperCase();
-        if (sqlType.contains("CHAR") || sqlType.contains("TEXT") || sqlType.equals("UUID")) {
+        if (sqlType.equals("UUID")) {
+            return "UUID";
+        }
+        if (sqlType.contains("CHAR") || sqlType.contains("TEXT")) {
             return "String";
         }
-        if (sqlType.contains("BIGINT") || sqlType.contains("INT8")) {
+        if (sqlType.contains("BIGINT") || sqlType.equals("BIGSERIAL") || sqlType.contains("INT8")) {
             return "Long";
         }
-        if (sqlType.contains("INT") || sqlType.contains("MEDIUMINT") || sqlType.contains("SMALLINT") || sqlType.contains("TINYINT")) {
-            if (sqlType.equals("TINYINT(1)") || sqlType.equals("BOOLEAN") || sqlType.equals("BIT")) {
+        if (sqlType.equals("SERIAL") || sqlType.equals("SMALLSERIAL")
+                || sqlType.contains("INT") || sqlType.contains("MEDIUMINT") || sqlType.contains("SMALLINT") || sqlType.contains("TINYINT")) {
+            if (sqlType.equals("TINYINT(1)") || sqlType.equals("BOOLEAN") || sqlType.equals("BOOL") || sqlType.equals("BIT")) {
                 return "Boolean";
             }
             return "Integer";
@@ -462,15 +591,10 @@ public class ReverseEngineeringServiceImpl implements ReverseEngineeringService 
         if (sqlType.contains("TIME") || sqlType.contains("TIMESTAMP")) {
             return "LocalDateTime";
         }
-        if (sqlType.equals("BOOLEAN") || sqlType.equals("BIT")) {
+        if (sqlType.equals("BOOLEAN") || sqlType.equals("BOOL") || sqlType.equals("BIT")) {
             return "Boolean";
         }
         return "String";
-    }
-
-    private String snakeCase(String name) {
-        if (name == null) return "";
-        return name.replaceAll("([a-z0-9])([A-Z])", "$1_$2").toLowerCase();
     }
 
     private String camelCase(String name) {

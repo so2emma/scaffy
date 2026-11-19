@@ -1,16 +1,25 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import Editor, { DiffEditor } from '@monaco-editor/react';
 import { useDiagramStore } from '../store/useDiagramStore';
+import useWorkflowStore from '../store/useWorkflowStore';
+import { generateWorkflowsSpring } from '../workflow/codegen/springBoot';
+import { API_BASE, erdEntitiesFromNodes } from '../workflow/codegen/download';
 import { useToast } from '../hooks/useToast';
 import {
   Terminal, RefreshCw, AlertTriangle, ChevronDown, ChevronUp,
   ChevronRight, FileCode, FileText, Database, TestTube, Copy, Check, Box,
   Search, GitCompare, Download, SlidersHorizontal, Layers, X, FileArchive,
-  Cloud, Save, BarChart3,
+  Cloud, Save, BarChart3, Workflow as WorkflowIcon,
 } from 'lucide-react';
 
 interface CodePreviewDrawerProps {
   selectedEntityName: string | null;
+}
+
+interface MonacoEditorHandle {
+  revealLineInCenter: (lineNumber: number) => void;
+  setPosition: (pos: { lineNumber: number; column: number }) => void;
+  focus: () => void;
 }
 
 interface TreeNode {
@@ -73,6 +82,7 @@ const CATEGORY_ORDER = [
   'Application Layer',
   'API Layer',
   'Business Logic',
+  'Workflows & Automation',
   'Data Transfer',
   'Database',
   'Tests',
@@ -123,8 +133,11 @@ function buildFileTree(filePaths: { path: string; tabKey: string }[]): TreeNode[
   return sortTreeNodes(root.children || []);
 }
 
-function getFileIcon(filename: string) {
+function getFileIcon(filename: string, filePath?: string) {
   const lower = filename.toLowerCase();
+  if (filePath && isWorkflowFile(filePath)) {
+    return <WorkflowIcon size={13} className="shrink-0 text-accent" />;
+  }
   if (lower === 'dockerfile') return <Box size={13} className="shrink-0 text-sky-400" />;
   if (lower.endsWith('.sql')) return <Database size={13} className="shrink-0 text-amber-500" />;
   if (lower.includes('test') || lower.includes('spec'))
@@ -141,6 +154,12 @@ function getFileIcon(filename: string) {
   )
     return <FileCode size={13} className="shrink-0 text-sky-500" />;
   return <FileText size={13} className="shrink-0 text-subtle" />;
+}
+
+function isWorkflowFile(filePath: string): boolean {
+  const lower = filePath.toLowerCase();
+  const filename = (filePath.split('/').pop() ?? '').toLowerCase();
+  return lower.includes('/workflow/') || filename === 'workflows.properties';
 }
 
 function getLanguageFromPath(path: string): string {
@@ -163,10 +182,19 @@ function getLanguageFromPath(path: string): string {
   return 'plaintext';
 }
 
-function filesBelongsToEntity(filePath: string, selectedEntityName: string | null): boolean {
+function filesBelongsToEntity(
+  filePath: string,
+  selectedEntityName: string | null,
+  content?: string,
+): boolean {
   if (!selectedEntityName) return false;
   const basename = filePath.split('/').pop() ?? '';
-  return basename.startsWith(selectedEntityName);
+  if (basename.startsWith(selectedEntityName)) return true;
+  if (isWorkflowFile(filePath) && !filePath.includes('/workflow/runtime/') && content) {
+    const escaped = selectedEntityName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:\\.entity\\.${escaped}\\b|instanceof\\s+${escaped}\\b|\\b${escaped}\\.class)`).test(content);
+  }
+  return false;
 }
 
 function getCategoryFromPath(filePath: string): string {
@@ -183,6 +211,11 @@ function getCategoryFromPath(filePath: string): string {
     lower.includes('rspec')
   ) {
     return 'Tests';
+  }
+
+  // Workflows & Automation (checked before API/Business Logic so workflow controllers & job services stay grouped)
+  if (isWorkflowFile(filePath)) {
+    return 'Workflows & Automation';
   }
 
   // Data Transfer
@@ -276,6 +309,8 @@ function getCategoryIcon(category: string) {
       return <Cloud size={14} />;
     case 'Business Logic':
       return <Save size={14} />;
+    case 'Workflows & Automation':
+      return <WorkflowIcon size={14} />;
     case 'Data Transfer':
       return <BarChart3 size={14} />;
     case 'Database':
@@ -309,6 +344,7 @@ interface TreeItemProps {
   activeFilePath: string;
   selectedEntityName: string | null;
   frameworkColor: string;
+  allFiles: Record<string, string>;
   onSelect: (filePath: string) => void;
   defaultExpanded?: boolean;
 }
@@ -319,6 +355,7 @@ const TreeItem: React.FC<TreeItemProps> = ({
   activeFilePath,
   selectedEntityName,
   frameworkColor,
+  allFiles,
   onSelect,
   defaultExpanded = true,
 }) => {
@@ -348,6 +385,7 @@ const TreeItem: React.FC<TreeItemProps> = ({
               activeFilePath={activeFilePath}
               selectedEntityName={selectedEntityName}
               frameworkColor={frameworkColor}
+              allFiles={allFiles}
               onSelect={onSelect}
               defaultExpanded={depth < 4}
             />
@@ -357,7 +395,7 @@ const TreeItem: React.FC<TreeItemProps> = ({
   }
 
   const isActive = node.path === activeFilePath;
-  const isEntityFile = filesBelongsToEntity(node.path, selectedEntityName);
+  const isEntityFile = filesBelongsToEntity(node.path, selectedEntityName, allFiles[node.path]);
 
   return (
     <div
@@ -371,7 +409,7 @@ const TreeItem: React.FC<TreeItemProps> = ({
       }}
       onClick={() => onSelect(node.path)}
     >
-      {getFileIcon(node.name)}
+      {getFileIcon(node.name, node.path)}
       <span className={`overflow-hidden text-ellipsis ${isEntityFile ? 'text-content font-medium' : ''}`}>
         {node.name}
       </span>
@@ -389,12 +427,13 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
   const targetFramework = useDiagramStore((state) => state.targetFramework);
   const enabledFeatures = useDiagramStore((state) => state.enabledFeatures);
   const validationErrors = useDiagramStore((state) => state.validationErrors);
+  const workflows = useWorkflowStore((state) => state.workflows);
 
   const { showToast } = useToast();
 
-  // Full project file map (real path -> content)
-  const [allFiles, setAllFiles] = useState<Record<string, string>>({});
-  const [activeFilePath, setActiveFilePath] = useState<string>('');
+  // Backend-rendered files + variable replacement overrides
+  const [backendFiles, setBackendFiles] = useState<Record<string, string>>({});
+  const [varReplacements, setVarReplacements] = useState<{ from: string; to: string }[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -407,11 +446,11 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
   const [copied, setCopied] = useState(false);
 
   // Feature 1: Search
-  const editorRef = useRef<any>(null);
+  const editorRef = useRef<MonacoEditorHandle | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
 
   // Feature 2: Diff Mode
   const [isDiffMode, setIsDiffMode] = useState(false);
@@ -423,7 +462,6 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
 
   // Feature 4: Template Variables
   const [isVariablesOpen, setIsVariablesOpen] = useState(false);
-  const [detectedVars, setDetectedVars] = useState<VariableItem[]>([]);
 
   // Feature 6: Framework Comparison
   const [compareMode, setCompareMode] = useState(false);
@@ -433,21 +471,98 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
   const [compareFiles, setCompareFiles] = useState<Record<string, string>>({});
   const [isCompareFetching, setIsCompareFetching] = useState(false);
 
-  // Explorer View Tabs: 'all' (Full Directory Tree) vs 'entity' (Flat Categorized Entity File View)
-  const [activeExplorerTab, setActiveExplorerTab] = useState<'all' | 'entity'>('all');
+  // Explorer tab & active file overrides (keyed to selectedEntityName so entity changes auto-focus cleanly)
+  const [explorerOverride, setExplorerOverride] = useState<{
+    forEntity: string | null;
+    tab: 'all' | 'entity' | 'workflows';
+  } | null>(null);
+  const [fileOverride, setFileOverride] = useState<{
+    forEntity: string | null;
+    path: string;
+  } | null>(null);
+
+  // Compute Spring Boot workflow files reactively whenever workflows or diagram config changes
+  const workflowFiles = useMemo<Record<string, string>>(() => {
+    if (targetFramework !== 'SPRING_BOOT' || workflows.length === 0) return {};
+    const erdEntities = erdEntitiesFromNodes(nodes);
+    return generateWorkflowsSpring(workflows, erdEntities, {
+      basePackage,
+      features: enabledFeatures,
+    }).files;
+  }, [targetFramework, workflows, nodes, basePackage, enabledFeatures]);
+
+  const workflowFilePaths = useMemo(
+    () => Object.keys(workflowFiles).sort((a, b) => a.localeCompare(b)),
+    [workflowFiles]
+  );
+
+  // Unified project file map (backend scaffold + Spring Boot workflow files + live variable replacements)
+  const allFiles = useMemo<Record<string, string>>(() => {
+    const base: Record<string, string> =
+      nodes.length === 0 ? { ...workflowFiles } : { ...backendFiles, ...workflowFiles };
+    if (varReplacements.length === 0) return base;
+    return Object.fromEntries(
+      Object.entries(base).map(([key, content]) => {
+        let next = content;
+        for (const rep of varReplacements) {
+          if (rep.from) next = next.replaceAll(rep.from, rep.to);
+        }
+        return [key, next];
+      })
+    );
+  }, [nodes.length, backendFiles, workflowFiles, varReplacements]);
+
+  const activeExplorerTab: 'all' | 'entity' | 'workflows' = useMemo(() => {
+    if (explorerOverride && explorerOverride.forEntity === selectedEntityName) {
+      if (explorerOverride.tab === 'workflows' && workflowFilePaths.length === 0) return 'all';
+      return explorerOverride.tab;
+    }
+    return selectedEntityName ? 'entity' : 'all';
+  }, [explorerOverride, selectedEntityName, workflowFilePaths.length]);
+
+  const setActiveExplorerTab = useCallback(
+    (tab: 'all' | 'entity' | 'workflows') => {
+      setExplorerOverride({ forEntity: selectedEntityName, tab });
+    },
+    [selectedEntityName]
+  );
+
+  const activeFilePath = useMemo(() => {
+    if (fileOverride && fileOverride.forEntity === selectedEntityName && allFiles[fileOverride.path] !== undefined) {
+      return fileOverride.path;
+    }
+    if (selectedEntityName) {
+      const exactEntityFile = Object.keys(allFiles).find((p) =>
+        (p.split('/').pop() ?? '').startsWith(selectedEntityName)
+      );
+      if (exactEntityFile) return exactEntityFile;
+      const relatedWorkflow = Object.keys(allFiles).find((p) =>
+        filesBelongsToEntity(p, selectedEntityName, allFiles[p])
+      );
+      if (relatedWorkflow) return relatedWorkflow;
+    }
+    return Object.keys(allFiles)[0] ?? '';
+  }, [fileOverride, selectedEntityName, allFiles]);
+
+  const setActiveFilePath = useCallback(
+    (path: string) => {
+      setFileOverride({ forEntity: selectedEntityName, path });
+    },
+    [selectedEntityName]
+  );
 
   // Fetch Full Project Codebase Preview
   const fetchAllFiles = useCallback(async () => {
     if (nodes.length === 0) {
-      setAllFiles({});
-      setActiveFilePath('');
+      setBackendFiles({});
+      setError(null);
       return;
     }
     setIsLoading(true);
     setError(null);
     try {
       const schema = getDiagramSchema();
-      const response = await fetch('http://localhost:8080/api/scaffold/preview/all', {
+      const response = await fetch(`${API_BASE}/api/scaffold/preview/all`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(schema),
@@ -455,8 +570,7 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
 
       if (response.ok) {
         const data: Record<string, string> = await response.json();
-        setAllFiles(data);
-        setActiveFilePath((prev) => (data[prev] !== undefined ? prev : Object.keys(data)[0] ?? ''));
+        setBackendFiles(data);
       } else {
         const errMsg = await response.text();
         setError(errMsg || 'Failed to render project preview');
@@ -475,54 +589,52 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
     try {
       const schema = getDiagramSchema();
       const schemaOverride = { ...schema, targetFramework: compareFramework };
-      const response = await fetch('http://localhost:8080/api/scaffold/preview/all', {
+      const response = await fetch(`${API_BASE}/api/scaffold/preview/all`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(schemaOverride),
       });
 
       if (response.ok) {
-        const cData = await response.json();
-        setCompareFiles(cData);
+        const cData: Record<string, string> = await response.json();
+        if (compareFramework === 'SPRING_BOOT' && workflows.length > 0) {
+          const wfGen = generateWorkflowsSpring(workflows, erdEntitiesFromNodes(nodes), {
+            basePackage,
+            features: enabledFeatures,
+          });
+          setCompareFiles({ ...cData, ...wfGen.files });
+        } else {
+          setCompareFiles(cData);
+        }
       }
     } catch (err) {
       console.error('Compare framework fetch error:', err);
     } finally {
       setIsCompareFetching(false);
     }
-  }, [compareMode, compareFramework, nodes.length, getDiagramSchema]);
+  }, [compareMode, compareFramework, nodes, getDiagramSchema, workflows, basePackage, enabledFeatures]);
 
-  // Trigger preview fetch on diagram change
+  // Trigger preview fetch on diagram or workflow change
   useEffect(() => {
     const timer = setTimeout(fetchAllFiles, 450);
     return () => clearTimeout(timer);
-  }, [nodes, edges, projectName, basePackage, targetFramework, enabledFeatures, fetchAllFiles]);
+  }, [nodes, edges, projectName, basePackage, targetFramework, enabledFeatures, workflows, fetchAllFiles]);
 
   useEffect(() => {
-    if (compareMode) {
-      fetchComparePreview();
-    }
+    if (!compareMode) return;
+    const timer = setTimeout(fetchComparePreview, 0);
+    return () => clearTimeout(timer);
   }, [compareMode, compareFramework, fetchComparePreview]);
 
-  // When an entity is selected on canvas: Switch to entity view tab automatically
+  // Scroll selected entity file into view smoothly
   useEffect(() => {
-    if (!selectedEntityName || Object.keys(allFiles).length === 0) return;
-
-    // Automatically switch to the Entity View tab when an entity is selected
-    setActiveExplorerTab('entity');
-
-    const firstEntityFile = Object.keys(allFiles).find((p) =>
-      (p.split('/').pop() ?? '').startsWith(selectedEntityName)
-    );
-
-    if (firstEntityFile) {
-      setActiveFilePath(firstEntityFile);
-      setTimeout(() => {
-        const el = document.querySelector(`[data-filepath="${CSS.escape(firstEntityFile)}"]`);
-        el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      }, 50);
-    }
-  }, [selectedEntityName, allFiles]);
+    if (!selectedEntityName || !activeFilePath) return;
+    const timer = setTimeout(() => {
+      const el = document.querySelector(`[data-filepath="${CSS.escape(activeFilePath)}"]`);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 50);
+    return () => clearTimeout(timer);
+  }, [selectedEntityName, activeFilePath]);
 
   // Directory Tree Structure for 'all' tab
   const fileTree = useMemo(() => {
@@ -540,7 +652,7 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
     }
 
     for (const filePath of Object.keys(allFiles)) {
-      if (filesBelongsToEntity(filePath, selectedEntityName)) {
+      if (filesBelongsToEntity(filePath, selectedEntityName, allFiles[filePath])) {
         const cat = getCategoryFromPath(filePath);
         const name = filePath.split('/').pop() ?? filePath;
         if (!map.has(cat)) map.set(cat, []);
@@ -554,50 +666,51 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
     })).filter((group) => group.files.length > 0);
   }, [allFiles, selectedEntityName]);
 
-  // Feature 1: Debounced Search Computation across allFiles
+  // Feature 1: Debounced Search Query
   useEffect(() => {
-    if (!searchQuery.trim()) {
-      setSearchResults([]);
-      return;
-    }
-
     const timer = setTimeout(() => {
-      const queryLower = searchQuery.toLowerCase();
-      const results: SearchResult[] = [];
-
-      for (const [filePath, content] of Object.entries(allFiles)) {
-        if (!content) continue;
-        const fileName = filePath.split('/').pop() || filePath;
-        const lines = content.split('\n');
-
-        for (let i = 0; i < lines.length; i++) {
-          const line = lines[i];
-          const matchIdx = line.toLowerCase().indexOf(queryLower);
-          if (matchIdx !== -1) {
-            const trimmedLine = line.trim();
-            const trimmedMatchIdx = trimmedLine.toLowerCase().indexOf(queryLower);
-            results.push({
-              filePath,
-              fileName,
-              lineNumber: i + 1,
-              lineContent: trimmedLine.length > 60 ? trimmedLine.substring(0, 60) + '...' : trimmedLine,
-              matchIndex: trimmedMatchIdx !== -1 ? trimmedMatchIdx : 0,
-              matchLength: searchQuery.length,
-            });
-            if (results.length >= 50) break;
-          }
-        }
-        if (results.length >= 50) break;
-      }
-      setSearchResults(results);
+      setDebouncedSearchQuery(searchQuery);
     }, 150);
-
     return () => clearTimeout(timer);
-  }, [searchQuery, allFiles]);
+  }, [searchQuery]);
+
+  const searchResults = useMemo<SearchResult[]>(() => {
+    const trimmed = debouncedSearchQuery.trim();
+    if (!trimmed) return [];
+
+    const queryLower = trimmed.toLowerCase();
+    const results: SearchResult[] = [];
+
+    for (const [filePath, content] of Object.entries(allFiles)) {
+      if (!content) continue;
+      const fileName = filePath.split('/').pop() || filePath;
+      const lines = content.split('\n');
+
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const matchIdx = line.toLowerCase().indexOf(queryLower);
+        if (matchIdx !== -1) {
+          const trimmedLine = line.trim();
+          const trimmedMatchIdx = trimmedLine.toLowerCase().indexOf(queryLower);
+          results.push({
+            filePath,
+            fileName,
+            lineNumber: i + 1,
+            lineContent: trimmedLine.length > 60 ? trimmedLine.substring(0, 60) + '...' : trimmedLine,
+            matchIndex: trimmedMatchIdx !== -1 ? trimmedMatchIdx : 0,
+            matchLength: trimmed.length,
+          });
+          if (results.length >= 50) break;
+        }
+      }
+      if (results.length >= 50) break;
+    }
+    return results;
+  }, [debouncedSearchQuery, allFiles]);
 
   // Feature 4: Variable Scanner
-  useEffect(() => {
-    if (!isVariablesOpen) return;
+  const detectedVars = useMemo<VariableItem[]>(() => {
+    if (!isVariablesOpen) return [];
     const combinedContent = Object.values(allFiles).join('\n');
     const vars: VariableItem[] = [];
     const addedKeys = new Set<string>();
@@ -624,19 +737,13 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
     if (combinedContent.includes('change-me')) addVar('change-me', 'Secret/Password', 'change-me');
     if (basePackage && combinedContent.includes(basePackage)) addVar(basePackage, 'Base Package', basePackage);
 
-    setDetectedVars(vars);
+    return vars;
   }, [isVariablesOpen, allFiles, basePackage]);
 
   // Feature 4: Variable Replacement
   const handleVariableChange = (oldValue: string, newValue: string) => {
-    setAllFiles((prev) =>
-      Object.fromEntries(
-        Object.entries(prev).map(([key, content]) => [key, content.replaceAll(oldValue, newValue)])
-      )
-    );
-    setDetectedVars((prev) =>
-      prev.map((v) => (v.key === oldValue ? { ...v, key: newValue, currentValue: newValue } : v))
-    );
+    if (!oldValue || oldValue === newValue) return;
+    setVarReplacements((prev) => [...prev, { from: oldValue, to: newValue }]);
   };
 
   // Feature 3: Download Single File
@@ -846,15 +953,26 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
             {frameworkLabel}
           </span>
           <span className="rounded bg-surface-3 px-2 py-0.5 font-mono text-[0.7rem] text-accent">{totalFileCount} files</span>
+          {workflowFilePaths.length > 0 && (
+            <span
+              data-testid="preview-workflow-count"
+              className="inline-flex items-center gap-1 rounded bg-accent/15 px-2 py-0.5 font-mono text-[0.68rem] font-medium text-accent"
+              title="Workflow classes & runtime files merged into preview and ZIP"
+            >
+              <WorkflowIcon size={11} aria-hidden="true" />
+              {workflowFilePaths.length} workflow
+            </span>
+          )}
           {selectedEntityName && (
             <span
-              className="card card-hover rounded-lg px-2 py-1 text-[0.7rem] font-semibold shadow-sm transition-all duration-200"
+              className="card card-hover inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[0.7rem] font-semibold shadow-sm transition-all duration-200"
               style={{
                 color: frameworkColor,
                 backgroundColor: `color-mix(in srgb, ${frameworkColor} 14%, transparent)`,
               }}
             >
-              ● {selectedEntityName}
+              <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: frameworkColor }} aria-hidden="true" />
+              {selectedEntityName}
             </span>
           )}
           {compareMode && (
@@ -1027,13 +1145,14 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
                   </div>
                 )}
 
-                {/* Explorer View Tabs: 'All Files' (Full Directory Tree) vs Entity Specific View */}
+                {/* Explorer View Tabs: 'All Files' vs Entity Specific View vs Workflows */}
                 {!searchQuery && (
-                  <div className="flex shrink-0 items-center gap-1.5 border-b border-border bg-surface-2 p-2 scroll-thin">
+                  <div className="scroll-thin flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-surface-2 p-2">
                     <button
-                      className={`rounded-lg px-3 py-1.5 text-[0.7rem] font-semibold transition-all duration-200 ${
+                      type="button"
+                      className={`shrink-0 rounded-lg px-2.5 py-1 text-[0.7rem] font-semibold transition-all duration-200 ${
                         activeExplorerTab === 'all'
-                          ? 'bg-accent/20 text-accent shadow-sm scale-105'
+                          ? 'bg-accent/20 text-accent shadow-sm'
                           : 'text-subtle hover:bg-surface-3 hover:text-content'
                       }`}
                       onClick={() => setActiveExplorerTab('all')}
@@ -1041,9 +1160,10 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
                       All Files
                     </button>
                     <button
-                      className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-[0.7rem] font-semibold transition-all duration-200 ${
+                      type="button"
+                      className={`flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-[0.7rem] font-semibold transition-all duration-200 ${
                         activeExplorerTab === 'entity'
-                          ? 'bg-accent/20 text-accent shadow-sm scale-105'
+                          ? 'bg-accent/20 text-accent shadow-sm'
                           : 'text-subtle hover:bg-surface-3 hover:text-content'
                       }`}
                       onClick={() => setActiveExplorerTab('entity')}
@@ -1057,15 +1177,32 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
                           <span>{selectedEntityName}</span>
                         </>
                       ) : (
-                        <span>Entity View</span>
+                        <span>Entity</span>
                       )}
                     </button>
+                    {workflowFilePaths.length > 0 && (
+                      <button
+                        type="button"
+                        className={`flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-[0.7rem] font-semibold transition-all duration-200 ${
+                          activeExplorerTab === 'workflows'
+                            ? 'bg-accent/20 text-accent shadow-sm'
+                            : 'text-subtle hover:bg-surface-3 hover:text-content'
+                        }`}
+                        onClick={() => setActiveExplorerTab('workflows')}
+                      >
+                        <WorkflowIcon size={11} aria-hidden="true" />
+                        <span>Workflows</span>
+                        <span className="font-mono text-[0.62rem] opacity-80">{workflowFilePaths.length}</span>
+                      </button>
+                    )}
                   </div>
                 )}
 
                 <div className="shrink-0 border-b border-border px-3.5 py-1.5 text-[0.65rem] font-bold tracking-widest text-subtle">
                   {activeExplorerTab === 'all'
                     ? 'EXPLORER'
+                    : activeExplorerTab === 'workflows'
+                    ? 'WORKFLOWS & AUTOMATION'
                     : selectedEntityName
                     ? `${selectedEntityName.toUpperCase()} ARCHITECTURE`
                     : 'ENTITY VIEW'}
@@ -1076,7 +1213,7 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
                   {searchQuery.trim() ? (
                     // Search Results List
                     searchResults.length === 0 ? (
-                      <div className="p-3 text-center text-xs text-subtle">No results for "{searchQuery}"</div>
+                      <div className="p-3 text-center text-xs text-subtle">No results for &ldquo;{searchQuery}&rdquo;</div>
                     ) : (
                       <div className="flex flex-col gap-0.5 px-1">
                         {searchResults.map((res, idx) => (
@@ -1111,6 +1248,7 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
                           activeFilePath={activeFilePath}
                           selectedEntityName={selectedEntityName}
                           frameworkColor={frameworkColor}
+                          allFiles={allFiles}
                           onSelect={setActiveFilePath}
                           defaultExpanded={true}
                         />
@@ -1139,8 +1277,35 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
                         </div>
                       )}
                     </div>
+                  ) : activeExplorerTab === 'workflows' ? (
+                    <div className="flex flex-col gap-1 px-1.5 py-1">
+                      {workflowFilePaths.map((filePath) => {
+                        const fileName = filePath.split('/').pop() ?? filePath;
+                        const isActive = filePath === activeFilePath;
+                        return (
+                          <button
+                            key={filePath}
+                            type="button"
+                            data-filepath={filePath}
+                            title={filePath}
+                            onClick={() => setActiveFilePath(filePath)}
+                            className={`flex w-full flex-col rounded px-2 py-1.5 text-left transition-colors ${
+                              isActive
+                                ? 'bg-surface-3 font-semibold text-content'
+                                : 'text-muted hover:bg-surface-2 hover:text-content'
+                            }`}
+                          >
+                            <span className="flex items-center gap-1.5 truncate text-[0.74rem]">
+                              {getFileIcon(fileName, filePath)}
+                              <span className="truncate">{fileName}</span>
+                            </span>
+                            <span className="truncate pl-4 font-mono text-[0.6rem] text-subtle">{filePath}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   ) : (
-                    // Categorized Entity View (Grouped by Application Layer, API, Business Logic, DTOs, Tests, etc.)
+                    // Categorized Entity View (Grouped by Application Layer, API, Business Logic, Workflows, DTOs, Tests, etc.)
                     <div className="flex flex-col gap-2.5 px-1 py-1 scroll-thin">
                       {!selectedEntityName ? (
                         <div className="p-4 text-center text-xs text-subtle">
@@ -1148,7 +1313,7 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
                         </div>
                       ) : entityFilesGrouped.length === 0 ? (
                         <div className="p-4 text-center text-xs text-subtle">
-                          No generated files found for entity "{selectedEntityName}"
+                          No generated files found for entity &ldquo;{selectedEntityName}&rdquo;
                         </div>
                       ) : (
                         entityFilesGrouped.map((group) => (
@@ -1181,7 +1346,7 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
                                     onClick={() => setActiveFilePath(file.path)}
                                   >
                                     <div className="flex items-center gap-1.5 truncate">
-                                      {getFileIcon(file.name)}
+                                      {getFileIcon(file.name, file.path)}
                                       <span className="truncate font-medium text-[0.74rem]">{file.name}</span>
                                     </div>
                                   </div>
@@ -1212,7 +1377,7 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
                 {/* Tab Bar */}
                 <div className="flex h-[36px] shrink-0 items-center gap-2 border-b border-border bg-surface-2 px-3 shadow-sm">
                   <div className="card card-hover flex h-full items-center gap-2 border-b-2 border-accent px-4 text-[0.75rem] font-semibold text-content transition-all duration-200">
-                    {getFileIcon(activeFileName)}
+                    {getFileIcon(activeFileName, activeFilePath)}
                     <span>{activeFileName}</span>
                   </div>
                   <div className="flex-1" />
@@ -1467,8 +1632,9 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
                   <button
                     className="mt-2 w-full rounded border border-border bg-surface py-1.5 text-xs font-medium text-subtle transition-colors hover:bg-surface-3 hover:text-content"
                     onClick={() => {
+                      setVarReplacements([]);
                       fetchAllFiles();
-                      showToast('Reset variables to backend generated content', 'info');
+                      showToast('Reset variables to generated content', 'info');
                     }}
                   >
                     Reset to generated

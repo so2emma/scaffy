@@ -1,3 +1,4 @@
+import type { EntityNode } from '../../store/useDiagramStore';
 import { useDiagramStore } from '../../store/useDiagramStore';
 import useWorkflowStore from '../../store/useWorkflowStore';
 import type { ErdEntity } from '../graph';
@@ -6,11 +7,20 @@ import { downloadBlob, mergeIntoProjectZip, projectFolder } from './package';
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
 
-export function erdEntitiesFromStore(): ErdEntity[] {
-  return useDiagramStore.getState().nodes.map((n) => ({
+export function erdEntitiesFromNodes(nodes: EntityNode[]): ErdEntity[] {
+  return nodes.map((n) => ({
     name: n.data.name,
-    attributes: n.data.attributes.map((a) => ({ name: a.name, type: a.type, primaryKey: a.primaryKey, enumValues: a.enumValues })),
+    attributes: n.data.attributes.map((a) => ({
+      name: a.name,
+      type: a.type,
+      primaryKey: a.primaryKey,
+      enumValues: a.enumValues,
+    })),
   }));
+}
+
+export function erdEntitiesFromStore(): ErdEntity[] {
+  return erdEntitiesFromNodes(useDiagramStore.getState().nodes);
 }
 
 export function generateAllWorkflows(): GeneratedWorkflows | null {

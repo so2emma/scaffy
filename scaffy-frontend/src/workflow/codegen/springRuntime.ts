@@ -534,6 +534,7 @@ import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
+import org.springframework.beans.BeanWrapperImpl;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -582,6 +583,19 @@ public final class Q {
         return key == null ? null : em.find(type, key);
     }
 
+    /** Like {@link #byId}, but returns {@code null} when a soft-deleted entity has a non-null {@code deletedAt}. */
+    public static <T> T byIdActive(EntityManager em, Class<T> type, Class<?> idType, Object id) {
+        T found = byId(em, type, idType, id);
+        if (found == null) {
+            return null;
+        }
+        BeanWrapperImpl bean = new BeanWrapperImpl(found);
+        if (bean.isReadableProperty("deletedAt") && bean.getPropertyValue("deletedAt") != null) {
+            return null;
+        }
+        return found;
+    }
+
     /** Returns the managed entity for a record value, reloading it by id in the current transaction. */
     public static <T> T managed(EntityManager em, Class<T> type, Object record) {
         if (record == null) {
@@ -608,6 +622,28 @@ public final class Q {
             return null;
         }
         return managed(em, type, record);
+    }
+
+    /**
+     * Resolves a relation target from either an entity instance or its primary key value.
+     * Returns {@code null} when blank so optional {@code @ManyToOne} / {@code @OneToOne} links can be cleared.
+     */
+    public static <T> T managedOrNull(EntityManager em, Class<T> type, Class<?> idType, Object recordOrId) {
+        if (recordOrId == null || "".equals(recordOrId)) {
+            return null;
+        }
+        if (type.isInstance(recordOrId)) {
+            return managed(em, type, recordOrId);
+        }
+        Object key = Conv.to(recordOrId, idType);
+        if (key == null) {
+            return null;
+        }
+        T found = em.find(type, key);
+        if (found == null) {
+            throw new IllegalStateException(type.getSimpleName() + " " + key + " no longer exists");
+        }
+        return found;
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -727,11 +763,19 @@ import java.util.Map;
 @Component
 public class WorkflowHttp {
 
-    private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+    private final HttpClient client;
+    private final Duration readTimeout;
     private final ObjectMapper json = new ObjectMapper();
 
+    public WorkflowHttp(WorkflowProperties properties) {
+        int connectSec = Math.max(1, properties.getHttp().getConnectTimeoutSeconds());
+        int readSec = Math.max(1, properties.getHttp().getReadTimeoutSeconds());
+        this.client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(connectSec)).build();
+        this.readTimeout = Duration.ofSeconds(readSec);
+    }
+
     public Map<String, Object> send(String method, String url, Map<String, String> headers, String body) {
-        HttpRequest.Builder req = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(30));
+        HttpRequest.Builder req = HttpRequest.newBuilder(URI.create(url)).timeout(readTimeout);
         headers.forEach(req::header);
         if (body != null && headers.keySet().stream().noneMatch("content-type"::equalsIgnoreCase)) {
             req.header("Content-Type", "application/json");
@@ -779,22 +823,96 @@ public class WorkflowHttp {
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.mail.SimpleMailMessage;
+import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.stereotype.Component;
 
 /**
- * Sends "Send email" steps. By default emails are only logged so the project runs without an SMTP server.
- * To send real email add spring-boot-starter-mail, configure spring.mail.*, and use JavaMailSender here.
+ * Sends "Send email" steps.
+ * Wires Spring's {@link JavaMailSender} when SMTP ({@code spring.mail.host}) is configured and
+ * {@code scaffy.workflows.mail.enabled=true}; otherwise automatically falls back to structured logging.
  */
 @Component
 public class WorkflowMailer {
 
     private static final Logger log = LoggerFactory.getLogger(WorkflowMailer.class);
 
+    private final WorkflowProperties properties;
+    private final JavaMailSender mailSender;
+
+    public WorkflowMailer(
+            WorkflowProperties properties,
+            @Autowired(required = false) JavaMailSender mailSender) {
+        this.properties = properties;
+        this.mailSender = mailSender;
+    }
+
     public void send(String to, String subject, String body) {
         if (to == null || to.isBlank()) {
             throw new IllegalArgumentException("Email recipient is empty");
         }
-        log.info("[workflow email] to={} subject={}\n{}", to, subject, body);
+        if (mailSender != null && properties.getMail().isEnabled()) {
+            SimpleMailMessage message = new SimpleMailMessage();
+            String from = properties.getMail().getFrom();
+            if (from != null && !from.isBlank()) {
+                message.setFrom(from);
+            }
+            message.setTo(to);
+            message.setSubject(subject == null ? "" : subject);
+            message.setText(body == null ? "" : body);
+            mailSender.send(message);
+            log.info("[workflow email] sent via SMTP to={} subject={}", to, subject);
+            return;
+        }
+        log.info("[workflow email] (log-only fallback) to={} subject={}\n{}", to, subject, body);
+    }
+}
+`;
+  }
+
+  if (needs.events || needs.backgroundJobs) {
+    files['WorkflowExecutionContext.java'] = String.raw`package ${p};
+
+import java.util.HashSet;
+import java.util.Set;
+import java.util.function.Supplier;
+
+/**
+ * Thread-scoped guard tracking active workflow names so entity-triggered workflows
+ * never recursively re-trigger themselves in either synchronous or async background runs.
+ */
+public final class WorkflowExecutionContext {
+
+    private static final ThreadLocal<Set<String>> ACTIVE = ThreadLocal.withInitial(HashSet::new);
+
+    private WorkflowExecutionContext() {
+    }
+
+    public static boolean isActive(String workflowName) {
+        return ACTIVE.get().contains(workflowName);
+    }
+
+    public static <T> T runGuarded(String workflowName, Supplier<T> action) {
+        Set<String> active = ACTIVE.get();
+        if (!active.add(workflowName)) {
+            return null;
+        }
+        try {
+            return action.get();
+        } finally {
+            active.remove(workflowName);
+            if (active.isEmpty()) {
+                ACTIVE.remove();
+            }
+        }
+    }
+
+    public static void runGuarded(String workflowName, Runnable action) {
+        runGuarded(workflowName, () -> {
+            action.run();
+            return null;
+        });
     }
 }
 `;
@@ -868,13 +986,13 @@ public class WorkflowEntityEvents implements PostInsertEventListener, PostUpdate
 `;
   }
 
-  if (needs.schedule) {
+  if (needs.schedule || needs.backgroundJobs) {
     files['WorkflowSchedulingConfig.java'] = String.raw`package ${p};
 
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.EnableScheduling;
 
-/** Enables @Scheduled triggers for "Schedule" workflows. */
+/** Enables Spring @Scheduled triggers and background-job retry polling. */
 @Configuration
 @EnableScheduling
 public class WorkflowSchedulingConfig {
@@ -882,15 +1000,106 @@ public class WorkflowSchedulingConfig {
 `;
   }
 
-  if (needs.props) {
+  if (needs.props || needs.http || needs.mail) {
+    files['WorkflowProperties.java'] = String.raw`package ${p};
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * Typed configuration properties for generated workflows (prefix {@code scaffy.workflows}).
+ * Override any setting via {@code workflows.properties}, {@code application.properties}, or environment variables.
+ */
+@ConfigurationProperties(prefix = "scaffy.workflows")
+public class WorkflowProperties {
+
+    private Map<String, String> webhookSecrets = new LinkedHashMap<>();
+    private Http http = new Http();
+    private Mail mail = new Mail();
+
+    public Map<String, String> getWebhookSecrets() {
+        return webhookSecrets;
+    }
+
+    public void setWebhookSecrets(Map<String, String> webhookSecrets) {
+        this.webhookSecrets = webhookSecrets;
+    }
+
+    public String getWebhookSecret(String workflowKey) {
+        return webhookSecrets.getOrDefault(workflowKey, "");
+    }
+
+    public Http getHttp() {
+        return http;
+    }
+
+    public void setHttp(Http http) {
+        this.http = http;
+    }
+
+    public Mail getMail() {
+        return mail;
+    }
+
+    public void setMail(Mail mail) {
+        this.mail = mail;
+    }
+
+    public static class Http {
+        private int connectTimeoutSeconds = 10;
+        private int readTimeoutSeconds = 30;
+
+        public int getConnectTimeoutSeconds() {
+            return connectTimeoutSeconds;
+        }
+
+        public void setConnectTimeoutSeconds(int connectTimeoutSeconds) {
+            this.connectTimeoutSeconds = connectTimeoutSeconds;
+        }
+
+        public int getReadTimeoutSeconds() {
+            return readTimeoutSeconds;
+        }
+
+        public void setReadTimeoutSeconds(int readTimeoutSeconds) {
+            this.readTimeoutSeconds = readTimeoutSeconds;
+        }
+    }
+
+    public static class Mail {
+        private boolean enabled = false;
+        private String from = "noreply@example.com";
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getFrom() {
+            return from;
+        }
+
+        public void setFrom(String from) {
+            this.from = from;
+        }
+    }
+}
+`;
     files['WorkflowPropertiesConfig.java'] = String.raw`package ${p};
 
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.PropertySource;
 
-/** Loads workflow settings such as webhook secrets from workflows.properties. */
+/** Registers typed {@link WorkflowProperties} and optionally loads {@code workflows.properties}. */
 @Configuration
-@PropertySource("classpath:workflows.properties")
+@EnableConfigurationProperties(WorkflowProperties.class)
+@PropertySource(value = "classpath:workflows.properties", ignoreResourceNotFound = true)
 public class WorkflowPropertiesConfig {
 }
 `;
@@ -906,12 +1115,11 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
-import jakarta.persistence.Lob;
 import jakarta.persistence.Table;
 
 import java.time.LocalDateTime;
 
-/** Tracks background workflow executions. */
+/** Tracks background workflow executions, retry scheduling, and crash recovery state. */
 @Entity
 @Table(name = "workflow_jobs")
 public class WorkflowJob {
@@ -924,31 +1132,38 @@ public class WorkflowJob {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(nullable = false)
+    @Column(name = "workflow_name", nullable = false)
     private String workflowName;
 
     @Enumerated(EnumType.STRING)
-    @Column(nullable = false)
+    @Column(name = "status", nullable = false, length = 32)
     private Status status = Status.PENDING;
 
-    @Column(nullable = false)
+    @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt = LocalDateTime.now();
 
+    @Column(name = "started_at")
     private LocalDateTime startedAt;
 
+    @Column(name = "completed_at")
     private LocalDateTime completedAt;
 
+    @Column(name = "next_retry_at")
+    private LocalDateTime nextRetryAt;
+
+    @Column(name = "attempt_count")
     private Integer attemptCount = 0;
 
+    @Column(name = "max_retries")
     private Integer maxRetries = 3;
 
-    @Lob
+    @Column(name = "error_message", length = 4000)
     private String errorMessage;
 
-    @Lob
+    @Column(name = "input_json", length = 65535)
     private String inputJson;
 
-    @Lob
+    @Column(name = "result_json", length = 65535)
     private String resultJson;
 
     public Long getId() { return id; }
@@ -968,6 +1183,9 @@ public class WorkflowJob {
 
     public LocalDateTime getCompletedAt() { return completedAt; }
     public void setCompletedAt(LocalDateTime completedAt) { this.completedAt = completedAt; }
+
+    public LocalDateTime getNextRetryAt() { return nextRetryAt; }
+    public void setNextRetryAt(LocalDateTime nextRetryAt) { this.nextRetryAt = nextRetryAt; }
 
     public Integer getAttemptCount() { return attemptCount; }
     public void setAttemptCount(Integer attemptCount) { this.attemptCount = attemptCount; }
@@ -991,12 +1209,15 @@ public class WorkflowJob {
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 @Repository
 public interface WorkflowJobRepository extends JpaRepository<WorkflowJob, Long> {
     List<WorkflowJob> findByWorkflowNameOrderByCreatedAtDesc(String workflowName);
     List<WorkflowJob> findByStatusOrderByCreatedAtDesc(WorkflowJob.Status status);
+    List<WorkflowJob> findByStatus(WorkflowJob.Status status);
+    List<WorkflowJob> findByStatusAndNextRetryAtLessThanEqual(WorkflowJob.Status status, LocalDateTime now);
 }
 `;
 
@@ -1004,12 +1225,14 @@ public interface WorkflowJobRepository extends JpaRepository<WorkflowJob, Long> 
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
 import java.util.concurrent.Executor;
 
-/** Configures async execution for background workflows. */
+/** Configures async worker pool and non-blocking retry scheduler for background workflows. */
 @Configuration
 @EnableAsync
 public class AsyncConfig {
@@ -1024,6 +1247,15 @@ public class AsyncConfig {
         executor.initialize();
         return executor;
     }
+
+    @Bean(name = "workflowTaskScheduler")
+    public TaskScheduler workflowTaskScheduler() {
+        ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setPoolSize(2);
+        scheduler.setThreadNamePrefix("workflow-retry-");
+        scheduler.initialize();
+        return scheduler;
+    }
 }
 `;
 
@@ -1033,21 +1265,33 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.annotation.Async;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
-/** Manages background workflow execution, exponential backoff retries, and manual re-queuing. */
+/**
+ * Manages background workflow execution, non-blocking scheduled backoff retries via {@link TaskScheduler},
+ * startup recovery of interrupted jobs, and manual re-queuing.
+ */
 @Service
 public class WorkflowJobService {
 
@@ -1055,23 +1299,28 @@ public class WorkflowJobService {
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
     private record RegisteredWorkflow(Function<Map<String, Object>, WorkflowResult> runner, int defaultMaxRetries) {}
+    private record ClaimedJob(String workflowName, int attempt, Map<String, Object> input) {}
 
     private final WorkflowJobRepository repository;
     private final ObjectMapper objectMapper;
     private final TransactionTemplate requiresNewTx;
+    private final TaskScheduler taskScheduler;
     private final Map<String, RegisteredWorkflow> registry = new ConcurrentHashMap<>();
+    private final Set<Long> inFlightJobs = ConcurrentHashMap.newKeySet();
 
     public WorkflowJobService(
             WorkflowJobRepository repository,
             ObjectMapper objectMapper,
-            PlatformTransactionManager transactionManager) {
+            PlatformTransactionManager transactionManager,
+            @Qualifier("workflowTaskScheduler") TaskScheduler taskScheduler) {
         this.repository = repository;
         this.objectMapper = objectMapper;
         this.requiresNewTx = new TransactionTemplate(transactionManager);
         this.requiresNewTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.taskScheduler = taskScheduler;
     }
 
-    /** Registers a workflow runner so failed jobs can be retried via the admin endpoint. */
+    /** Registers a workflow runner so retries and crash recovery can execute persisted jobs. */
     public void register(String workflowName, Function<Map<String, Object>, WorkflowResult> runner, int defaultMaxRetries) {
         registry.put(workflowName, new RegisteredWorkflow(runner, Math.max(0, defaultMaxRetries)));
     }
@@ -1123,6 +1372,7 @@ public class WorkflowJobService {
         job.setAttemptCount(0);
         job.setErrorMessage(null);
         job.setCompletedAt(null);
+        job.setNextRetryAt(null);
         return Optional.of(repository.save(job));
     }
 
@@ -1139,118 +1389,149 @@ public class WorkflowJobService {
             return;
         }
         int retries = job.getMaxRetries() != null ? job.getMaxRetries() : registered.defaultMaxRetries();
-        runWithRetries(jobId, registered.runner(), retries);
+        runAttempt(jobId, registered.runner(), retries);
     }
 
     /**
-     * Executes a job asynchronously with exponential backoff retries up to {@code maxRetries}.
+     * Executes a job asynchronously; failed attempts schedule non-blocking exponential backoff retries
+     * via {@link TaskScheduler} instead of blocking worker threads.
      */
     @Async("workflowExecutor")
     public void executeAsync(Long jobId, Function<Map<String, Object>, WorkflowResult> runner, int maxRetries) {
-        runWithRetries(jobId, runner, Math.max(0, maxRetries));
+        runAttempt(jobId, runner, Math.max(0, maxRetries));
     }
 
-    private void runWithRetries(Long jobId, Function<Map<String, Object>, WorkflowResult> runner, int maxRetries) {
-        int maxAttempts = Math.max(1, maxRetries + 1);
-        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
-            boolean done = executeSingleAttempt(jobId, runner, attempt, maxAttempts);
-            if (done) {
+    /** Recovers jobs left stuck in RUNNING state after a process crash or restart. */
+    @EventListener(ApplicationReadyEvent.class)
+    public void recoverInterruptedJobs() {
+        List<Long> recovered = requiresNewTx.execute(status -> {
+            List<WorkflowJob> stuck = repository.findByStatus(WorkflowJob.Status.RUNNING);
+            List<Long> ids = new ArrayList<>();
+            for (WorkflowJob job : stuck) {
+                job.setStatus(WorkflowJob.Status.PENDING);
+                job.setNextRetryAt(LocalDateTime.now());
+                job.setErrorMessage("Recovered after unexpected shutdown");
+                repository.save(job);
+                ids.add(job.getId());
+            }
+            return ids;
+        });
+        if (recovered != null && !recovered.isEmpty()) {
+            log.warn("Recovered {} stuck RUNNING workflow job(s) on startup", recovered.size());
+            dispatchDueRetries();
+        }
+    }
+
+    /** Polls for persisted PENDING retries whose {@code nextRetryAt} timestamp is due. */
+    @Scheduled(fixedDelay = 15_000L)
+    public void dispatchDueRetries() {
+        List<WorkflowJob> due = repository.findByStatusAndNextRetryAtLessThanEqual(
+                WorkflowJob.Status.PENDING, LocalDateTime.now());
+        for (WorkflowJob job : due) {
+            RegisteredWorkflow registered = registry.get(job.getWorkflowName());
+            if (registered == null) {
+                continue;
+            }
+            int retries = job.getMaxRetries() != null ? job.getMaxRetries() : registered.defaultMaxRetries();
+            taskScheduler.schedule(() -> runAttempt(job.getId(), registered.runner(), retries), Instant.now());
+        }
+    }
+
+    private void runAttempt(Long jobId, Function<Map<String, Object>, WorkflowResult> runner, int maxRetries) {
+        if (!inFlightJobs.add(jobId)) {
+            return;
+        }
+        Long retryDelayMs = null;
+        try {
+            int maxAttempts = Math.max(1, maxRetries + 1);
+            ClaimedJob claimed = requiresNewTx.execute(status -> {
+                WorkflowJob job = repository.findById(jobId).orElse(null);
+                if (job == null || job.getStatus() != WorkflowJob.Status.PENDING) {
+                    return null;
+                }
+                if (job.getNextRetryAt() != null && job.getNextRetryAt().isAfter(LocalDateTime.now())) {
+                    return null;
+                }
+                int nextAttempt = (job.getAttemptCount() == null ? 0 : job.getAttemptCount()) + 1;
+                job.setStatus(WorkflowJob.Status.RUNNING);
+                job.setStartedAt(LocalDateTime.now());
+                job.setNextRetryAt(null);
+                job.setAttemptCount(nextAttempt);
+                repository.save(job);
+                Map<String, Object> input;
+                try {
+                    input = job.getInputJson() != null && !job.getInputJson().isEmpty()
+                            ? objectMapper.readValue(job.getInputJson(), MAP_TYPE)
+                            : new HashMap<>();
+                } catch (Exception e) {
+                    input = new HashMap<>();
+                }
+                return new ClaimedJob(job.getWorkflowName(), nextAttempt, input);
+            });
+
+            if (claimed == null) {
                 return;
             }
-            if (attempt < maxAttempts) {
-                long backoffMs = Math.min(30_000L, 1000L * (1L << Math.min(attempt - 1, 5)));
-                try {
-                    Thread.sleep(backoffMs);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    markInterrupted(jobId);
-                    return;
-                }
-            }
-        }
-    }
 
-    private boolean executeSingleAttempt(
-            Long jobId,
-            Function<Map<String, Object>, WorkflowResult> runner,
-            int attempt,
-            int maxAttempts) {
-        Map<String, Object> input = requiresNewTx.execute(status -> {
-            WorkflowJob job = repository.findById(jobId).orElse(null);
-            if (job == null || job.getStatus() != WorkflowJob.Status.PENDING) {
-                return null;
-            }
-            job.setStatus(WorkflowJob.Status.RUNNING);
-            job.setStartedAt(LocalDateTime.now());
-            job.setAttemptCount(attempt);
-            repository.save(job);
+            WorkflowResult result;
             try {
-                return job.getInputJson() != null && !job.getInputJson().isEmpty()
-                        ? objectMapper.readValue(job.getInputJson(), MAP_TYPE)
-                        : new HashMap<>();
+                WorkflowResult guarded = WorkflowExecutionContext.runGuarded(
+                        claimed.workflowName(), () -> runner.apply(claimed.input()));
+                result = guarded != null ? guarded : WorkflowResult.ok("Skipped recursive trigger", null);
             } catch (Exception e) {
-                return new HashMap<>();
+                result = WorkflowResult.failed(e.getMessage());
             }
-        });
 
-        if (input == null) {
-            return true;
-        }
-
-        WorkflowResult result;
-        try {
-            result = runner.apply(input);
-        } catch (Exception e) {
-            result = WorkflowResult.failed(e.getMessage());
-        }
-
-        final WorkflowResult finalResult = result;
-        Boolean finished = requiresNewTx.execute(status -> {
-            WorkflowJob job = repository.findById(jobId).orElse(null);
-            if (job == null) {
-                return true;
-            }
-            if (finalResult.success()) {
-                job.setStatus(WorkflowJob.Status.SUCCEEDED);
-                job.setCompletedAt(LocalDateTime.now());
-                job.setErrorMessage(null);
-                try {
-                    job.setResultJson(objectMapper.writeValueAsString(finalResult.result()));
-                } catch (Exception e) {
-                    job.setResultJson(null);
+            final WorkflowResult finalResult = result;
+            retryDelayMs = requiresNewTx.execute(status -> {
+                WorkflowJob job = repository.findById(jobId).orElse(null);
+                if (job == null) {
+                    return null;
                 }
-                repository.save(job);
-                log.info("Job {} succeeded on attempt {}: {}", jobId, attempt, finalResult.message());
-                return true;
-            }
+                if (finalResult.success()) {
+                    job.setStatus(WorkflowJob.Status.SUCCEEDED);
+                    job.setCompletedAt(LocalDateTime.now());
+                    job.setNextRetryAt(null);
+                    job.setErrorMessage(null);
+                    try {
+                        job.setResultJson(objectMapper.writeValueAsString(finalResult.result()));
+                    } catch (Exception e) {
+                        job.setResultJson(null);
+                    }
+                    repository.save(job);
+                    log.info("Job {} succeeded on attempt {}: {}", jobId, claimed.attempt(), finalResult.message());
+                    return null;
+                }
 
-            if (attempt < maxAttempts) {
-                job.setStatus(WorkflowJob.Status.PENDING);
+                if (claimed.attempt() < maxAttempts) {
+                    long backoffMs = Math.min(30_000L, 1000L * (1L << Math.min(claimed.attempt() - 1, 5)));
+                    job.setStatus(WorkflowJob.Status.PENDING);
+                    job.setErrorMessage(finalResult.message());
+                    job.setCompletedAt(null);
+                    job.setNextRetryAt(LocalDateTime.now().plusNanos(backoffMs * 1_000_000L));
+                    repository.save(job);
+                    log.warn("Job {} failed (attempt {}/{}): {}. Scheduled retry in {} ms.",
+                            jobId, claimed.attempt(), maxAttempts, finalResult.message(), backoffMs);
+                    return backoffMs;
+                }
+
+                job.setStatus(WorkflowJob.Status.FAILED);
+                job.setCompletedAt(LocalDateTime.now());
+                job.setNextRetryAt(null);
                 job.setErrorMessage(finalResult.message());
-                job.setCompletedAt(null);
                 repository.save(job);
-                log.warn("Job {} failed (attempt {}/{}): {}. Retrying...", jobId, attempt, maxAttempts, finalResult.message());
-                return false;
-            }
+                log.error("Job {} failed after {} attempts: {}", jobId, claimed.attempt(), finalResult.message());
+                return null;
+            });
+        } finally {
+            inFlightJobs.remove(jobId);
+        }
 
-            job.setStatus(WorkflowJob.Status.FAILED);
-            job.setCompletedAt(LocalDateTime.now());
-            job.setErrorMessage(finalResult.message());
-            repository.save(job);
-            log.error("Job {} failed after {} attempts: {}", jobId, attempt, finalResult.message());
-            return true;
-        });
-
-        return Boolean.TRUE.equals(finished);
-    }
-
-    private void markInterrupted(Long jobId) {
-        requiresNewTx.executeWithoutResult(status -> repository.findById(jobId).ifPresent(job -> {
-            job.setStatus(WorkflowJob.Status.FAILED);
-            job.setCompletedAt(LocalDateTime.now());
-            job.setErrorMessage("Retry interrupted");
-            repository.save(job);
-        }));
+        if (retryDelayMs != null) {
+            taskScheduler.schedule(
+                    () -> runAttempt(jobId, runner, maxRetries),
+                    Instant.now().plusMillis(retryDelayMs));
+        }
     }
 }
 `;

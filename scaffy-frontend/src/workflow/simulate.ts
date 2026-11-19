@@ -121,7 +121,16 @@ export function simulate(wf: Workflow, entities: ErdEntity[], inp: SimInput): Si
       const rel = ent?.relations?.find((r) => r.fieldName === f.name && !r.isCollection);
       if (rel) {
         const val = ev(f.value);
-        row[f.name] = val === '' ? null : val;
+        if (val === '' || val == null) {
+          row[f.name] = null;
+        } else if (typeof val === 'object') {
+          row[f.name] = val;
+        } else {
+          // Support assigning a relation by target PK id (matching Q.managedOrNull in Java)
+          const targetPk = pkOf(entities, rel.targetEntity);
+          const targetRow = table(rel.targetEntity).find((r) => compare(r[targetPk], 'eq', val));
+          row[f.name] = targetRow ?? val;
+        }
         continue;
       }
       row[f.name] = ev(f.value);

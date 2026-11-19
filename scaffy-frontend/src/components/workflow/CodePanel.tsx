@@ -63,7 +63,11 @@ interface EntityAccessSummary {
   exists: boolean;
 }
 
-function summarizeEntityAccess(wf: Workflow, entities: ErdEntity[]): EntityAccessSummary[] {
+function summarizeEntityAccess(
+  wf: Workflow,
+  entities: ErdEntity[],
+  sharedStateMachines: { id: string; entity: string }[] = [],
+): EntityAccessSummary[] {
   const existing = new Set(entities.map((e) => e.name));
   const map = new Map<string, { read: boolean; write: boolean }>();
   const touch = (name: string | undefined, mode: 'read' | 'write') => {
@@ -86,7 +90,9 @@ function summarizeEntityAccess(wf: Workflow, entities: ErdEntity[]): EntityAcces
         touch(c.entity, 'write');
         break;
       case 'state.transition': {
-        const sm = (wf.stateMachines ?? []).find((m) => m.id === c.stateMachineId);
+        const sm =
+          sharedStateMachines.find((m) => m.id === c.stateMachineId) ??
+          (wf.stateMachines ?? []).find((m) => m.id === c.stateMachineId);
         if (sm) {
           touch(sm.entity, 'read');
           touch(sm.entity, 'write');
@@ -269,9 +275,9 @@ export const CodePanel: React.FC<{
       txText,
       executionText,
       isAsync: Boolean(bg?.enabled),
-      entities: summarizeEntityAccess(active, entities),
+      entities: summarizeEntityAccess(active, entities, sharedStateMachines),
     };
-  }, [active, entities]);
+  }, [active, entities, sharedStateMachines]);
 
   if (framework !== 'SPRING_BOOT') {
     return (

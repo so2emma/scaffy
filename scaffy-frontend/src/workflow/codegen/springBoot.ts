@@ -1071,7 +1071,6 @@ function genWorkflowTest(g: WfGen, entities: ErdEntity[], pkg: string): string {
   } else if (triggerEntity) {
     setupVarsLines.push(`        ${triggerEntity.name} record = new ${triggerEntity.name}();`);
     setupVarsLines.push('        vars.put("record", record);');
-    setupVarsLines.push('        lenient().when(em.contains(record)).thenReturn(true);');
   }
 
   const httpStubOk = g.usesHttp
@@ -1132,6 +1131,7 @@ ${mockFields.join('\n\n')}
     void setUp() {
         workflow = new ${g.className}(${ctorPass.join(', ')});
         ReflectionTestUtils.setField(workflow, "em", em);
+        lenient().when(em.contains(any())).thenReturn(true);
     }
 
     @Test

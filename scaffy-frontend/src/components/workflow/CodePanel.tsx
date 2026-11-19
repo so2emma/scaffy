@@ -631,26 +631,37 @@ export const CodePanel: React.FC<{
                 {activeFileMeta.purpose}
               </p>
             )}
-            {highlightRange && selectedNode && (
+            {selectedNode && selectedNodeLoc && (
               <div
                 data-testid="code-step-trace"
                 className="mt-1 flex items-center justify-between gap-2 rounded bg-accent/10 px-2 py-0.5 text-[0.66rem] text-accent"
               >
                 <span className="truncate">
                   Step <strong>{selectedNode.data.title}</strong> ·{' '}
-                  <code className="font-mono">{selectedNodeLoc?.methodName}()</code> (L{highlightRange.startLine}–L
-                  {highlightRange.endLine})
+                  <code className="font-mono">{selectedNodeLoc.methodName}()</code> (L{selectedNodeLoc.startLine}–L
+                  {selectedNodeLoc.endLine})
                 </span>
-                {onInspectStep && (
-                  <button
-                    type="button"
-                    onClick={onInspectStep}
-                    className="inline-flex shrink-0 items-center gap-1 font-medium hover:underline"
-                  >
-                    <SlidersHorizontal size={10} aria-hidden="true" />
-                    Inspect
-                  </button>
-                )}
+                <div className="flex shrink-0 items-center gap-2">
+                  {file !== selectedNodeLoc.filePath && (
+                    <button
+                      type="button"
+                      onClick={() => selectFile(selectedNodeLoc.filePath)}
+                      className="font-medium hover:underline"
+                    >
+                      Jump to method
+                    </button>
+                  )}
+                  {onInspectStep && (
+                    <button
+                      type="button"
+                      onClick={onInspectStep}
+                      className="inline-flex items-center gap-1 font-medium hover:underline"
+                    >
+                      <SlidersHorizontal size={10} aria-hidden="true" />
+                      Inspect
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>

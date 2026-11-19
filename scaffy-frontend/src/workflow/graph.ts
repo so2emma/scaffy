@@ -310,9 +310,7 @@ export function validateWorkflow(
     if (sm.initialState && !sm.states.includes(sm.initialState)) {
       issues.push({ nodeId: null, level: 'error', message: `State machine "${sm.name}": Initial state "${sm.initialState}" is not in the state list` });
     }
-    // Check for unreachable states
-    const reachableStates = new Set<string>();
-    if (sm.initialState) reachableStates.add(sm.initialState);
+    // Check for unknown states referenced by transitions
     for (const t of sm.transitions) {
       if (!sm.states.includes(t.from)) {
         issues.push({ nodeId: null, level: 'error', message: `State machine "${sm.name}": Transition from unknown state "${t.from}"` });
@@ -321,12 +319,13 @@ export function validateWorkflow(
         issues.push({ nodeId: null, level: 'error', message: `State machine "${sm.name}": Transition to unknown state "${t.to}"` });
       }
     }
-    // Build reachability graph
+    // Build reachability graph via BFS starting at initialState
     const transitionMap = new Map<string, Set<string>>();
     for (const t of sm.transitions) {
       if (!transitionMap.has(t.from)) transitionMap.set(t.from, new Set());
       transitionMap.get(t.from)!.add(t.to);
     }
+    const reachableStates = new Set<string>();
     if (sm.initialState) {
       const queue = [sm.initialState];
       while (queue.length > 0) {

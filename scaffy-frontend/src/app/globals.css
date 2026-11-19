@@ -518,3 +518,42 @@ select,
 textarea {
   transition-property: background-color, border-color, color, fill, stroke, transform, box-shadow, opacity;
 }
+
+/* ------------------------------------------------------------------ */
+/* Workflow builder canvas                                             */
+/* ------------------------------------------------------------------ */
+.wf-canvas .react-flow__handle {
+  width: 10px !important;
+  height: 10px !important;
+  background: var(--c-surface) !important;
+  border: 2px solid var(--c-border-strong) !important;
+  opacity: 1;
+}
+.wf-canvas .react-flow__handle.connectingto,
+.wf-canvas .react-flow__handle.valid {
+  border-color: var(--c-accent) !important;
+  background: var(--c-accent) !important;
+}
+.wf-canvas .react-flow__handle:hover {
+  transform: scale(1.3);
+  border-color: var(--c-accent) !important;
+  box-shadow: none;
+}
+.wf-canvas .react-flow__edge-path {
+  stroke: var(--c-border-strong);
+}
+.wf-canvas .react-flow__edge.selected .react-flow__edge-path {
+  stroke: var(--c-accent);
+  filter: none;
+}
+.wf-canvas .wf-edge-run .react-flow__edge-path,
+.wf-canvas .react-flow__edge.wf-edge-run .react-flow__edge-path {
+  stroke: var(--c-success);
+  stroke-width: 3px;
+}
+.wf-canvas .react-flow__node {
+  cursor: pointer;
+}
+.wf-canvas .react-flow__node.selected {
+  outline: none;
+}

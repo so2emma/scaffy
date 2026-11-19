@@ -16,10 +16,13 @@ import { AuthModal } from '../components/AuthModal';
 import { UserMenu } from '../components/UserMenu';
 import { ProjectsPanel } from '../components/ProjectsPanel';
 import { UserTemplatesPanel } from '../components/UserTemplatesPanel';
+import { WorkflowWorkspace } from '../components/workflow/WorkflowWorkspace';
+import useWorkflowStore from '../store/useWorkflowStore';
+import { downloadProject } from '../workflow/codegen/download';
 import { AVAILABLE_FRAMEWORKS } from '../components/FrameworkSelectorModal';
 import { useToast } from '../hooks/useToast';
 import { autoSaveCurrentProjectToCloud } from '../utils/cloudSave';
-import { Database, Sun, Moon, LogIn, Loader2 } from 'lucide-react';
+import { Database, Sun, Moon, LogIn, Loader2, Workflow } from 'lucide-react';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -60,8 +63,14 @@ function ScaffyAppContent() {
   // Code Preview Drawer state
   const [isCodePreviewOpen, setIsCodePreviewOpen] = useState(false);
 
+  // Workflow state
+  const [activeTab, setActiveTab] = useState<'erd' | 'workflow'>('erd');
+  const workflowCount = useWorkflowStore((s) => s.workflows.length);
+
   useEffect(() => {
     useAuthStore.getState().checkAuth();
+    // Workflows are saved in localStorage; load them after mount to avoid SSR hydration mismatches.
+    useWorkflowStore.persist.rehydrate();
   }, []);
 
   // Sync theme with HTML element for proper CSS variable application
@@ -115,38 +124,20 @@ function ScaffyAppContent() {
   const executeScaffoldDownload = useCallback(async () => {
     setIsGenerating(true);
     try {
-      const schema = getDiagramSchema();
-      const response = await fetch('http://localhost:8080/api/scaffold/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(schema),
-      });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        showToast('Code generation failed: ' + errorText, 'error');
-        setIsGenerating(false);
-        return;
+      const r = await downloadProject();
+      const wfNote = r.workflowFiles ? ` Includes ${r.workflowFiles} workflow file(s).` : '';
+      showToast('Scaffold generated and downloaded successfully!' + wfNote, 'success');
+      if (r.skipped.some((x) => x.reason !== 'Disabled')) {
+        showToast(`Skipped workflows with problems: ${r.skipped.filter((x) => x.reason !== 'Disabled').map((x) => x.name).join(', ')}`, 'warning', 6000);
       }
-
-      const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${projectName.toLowerCase()}-scaffold.zip`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.URL.revokeObjectURL(url);
-      showToast('Scaffold generated and downloaded successfully!', 'success');
     } catch (e) {
-      showToast('Server connection error. Ensure the backend is running on port 8080.', 'error');
+      const msg = e instanceof Error ? e.message : String(e);
+      showToast(msg.includes('fetch') ? 'Server connection error. Ensure the backend is running on port 8080.' : 'Code generation failed: ' + msg, 'error');
       console.error(e);
     } finally {
       setIsGenerating(false);
     }
-  }, [getDiagramSchema, projectName, showToast]);
+  }, [showToast]);
 
   const handleGenerate = async () => {
     const isValid = await runValidation();
@@ -165,7 +156,7 @@ function ScaffyAppContent() {
   return (
     <div className={`${theme === 'dark' ? 'dark' : ''} flex h-screen w-screen flex-col bg-canvas text-content`}>
       {/* Header */}
-      <header className="flex h-16 items-center justify-between gap-4 border-b border-border bg-surface px-4 sm:px-6">
+      <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-border bg-surface px-4 sm:px-6">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
             <Database size={20} />
@@ -186,12 +177,27 @@ function ScaffyAppContent() {
           </span>
         </div>
 
-        <div className="flex items-center gap-3">
-          <p className="hidden max-w-md text-sm text-muted lg:block">
-            Design ER diagrams and generate custom production-ready{' '}
-            <strong className="font-semibold text-content">{frameworkLabel(targetFramework)}</strong> scaffolding in one click.
-          </p>
+        <nav className="flex items-center gap-1 rounded-lg border border-border bg-surface-2 p-1" aria-label="Designer">
+          {([
+            ['erd', 'ERD Designer', Database, 0],
+            ['workflow', 'Workflows', Workflow, workflowCount],
+          ] as const).map(([id, label, Icon, count]) => (
+            <button
+              key={id}
+              onClick={() => setActiveTab(id)}
+              aria-current={activeTab === id ? 'page' : undefined}
+              className={`flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+                activeTab === id ? 'bg-surface text-accent shadow-sm' : 'text-muted hover:text-content'
+              }`}
+            >
+              <Icon size={15} />
+              <span>{label}</span>
+              {count > 0 && <span className="rounded-full bg-accent/15 px-1.5 text-[0.65rem] font-semibold text-accent">{count}</span>}
+            </button>
+          ))}
+        </nav>
 
+        <div className="flex items-center gap-3">
           <button
             onClick={toggleTheme}
             className="btn btn-secondary h-9 w-9 !p-0"
@@ -224,25 +230,30 @@ function ScaffyAppContent() {
       </header>
 
       {/* Main workspace */}
-      <div className="relative flex flex-1 overflow-hidden">
-        <Sidebar
-          onGenerate={handleGenerate}
-          isGenerating={isGenerating}
-          onOpenTemplates={() => setIsTemplateGalleryOpen(true)}
-          onOpenProjects={() => setIsProjectsPanelOpen(true)}
-        />
-
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <ReactFlowProvider>
-            <Canvas
-              onOpenImport={() => setIsImportOpen(true)}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {activeTab === 'erd' ? (
+          <>
+            <Sidebar
+              onGenerate={handleGenerate}
+              isGenerating={isGenerating}
               onOpenTemplates={() => setIsTemplateGalleryOpen(true)}
-              onToggleCodePreview={() => setIsCodePreviewOpen(!isCodePreviewOpen)}
-              isCodePreviewOpen={isCodePreviewOpen}
+              onOpenProjects={() => setIsProjectsPanelOpen(true)}
             />
-          </ReactFlowProvider>
-          {isCodePreviewOpen && <CodePreviewDrawer selectedEntityName={selectedEntityName} />}
-        </div>
+            <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+              <ReactFlowProvider>
+                <Canvas
+                  onOpenImport={() => setIsImportOpen(true)}
+                  onOpenTemplates={() => setIsTemplateGalleryOpen(true)}
+                  onToggleCodePreview={() => setIsCodePreviewOpen(!isCodePreviewOpen)}
+                  isCodePreviewOpen={isCodePreviewOpen}
+                />
+              </ReactFlowProvider>
+              {isCodePreviewOpen && <CodePreviewDrawer selectedEntityName={selectedEntityName} />}
+            </div>
+          </>
+        ) : (
+          <WorkflowWorkspace />
+        )}
 
         <ImportModal isOpen={isImportOpen} onClose={() => setIsImportOpen(false)} />
         <TemplateGalleryModal
@@ -268,21 +279,23 @@ function ScaffyAppContent() {
           onClose={() => setIsUserTemplatesPanelOpen(false)}
         />
 
-        <RelationshipPanel />
+        {activeTab === 'erd' && <RelationshipPanel />}
 
-        <ValidationErrors
-          errors={validationErrors}
-          onErrorClick={(entityName) => {
-            const store = useDiagramStore.getState();
-            store.onNodesChange(
-              store.nodes.map(n => ({
-                type: 'select',
-                id: n.id,
-                selected: n.data.name === entityName
-              }))
-            );
-          }}
-        />
+        {activeTab === 'erd' && (
+          <ValidationErrors
+            errors={validationErrors}
+            onErrorClick={(entityName) => {
+              const store = useDiagramStore.getState();
+              store.onNodesChange(
+                store.nodes.map(n => ({
+                  type: 'select',
+                  id: n.id,
+                  selected: n.data.name === entityName
+                }))
+              );
+            }}
+          />
+        )}
       </div>
     </div>
   );

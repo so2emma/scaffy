@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 
 const JAVA_KEYWORDS = new Set([
   'package',
@@ -125,39 +125,99 @@ function tokenizeProperties(code: string): Token[] {
   return tokens;
 }
 
+/** Splits flat tokens (which may contain newlines inside block comments) into per-line token arrays. */
+function splitTokensByLine(tokens: Token[]): Token[][] {
+  const lines: Token[][] = [[]];
+  for (const tok of tokens) {
+    if (!tok.text.includes('\n')) {
+      if (tok.text.length > 0) lines[lines.length - 1].push(tok);
+      continue;
+    }
+    const parts = tok.text.split('\n');
+    parts.forEach((part, idx) => {
+      if (idx > 0) lines.push([]);
+      if (part.length > 0) lines[lines.length - 1].push({ kind: tok.kind, text: part });
+    });
+  }
+  return lines;
+}
+
 export const CodeHighlight: React.FC<{
   code: string;
   filePath: string;
   testId?: string;
-}> = ({ code, filePath, testId }) => {
+  highlightRange?: { startLine: number; endLine: number } | null;
+  compact?: boolean;
+}> = ({ code, filePath, testId, highlightRange, compact = false }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
   const isProperties = filePath.toLowerCase().endsWith('.properties');
-  const tokens = useMemo(
-    () => (isProperties ? tokenizeProperties(code) : tokenizeJava(code)),
+  const lines = useMemo(
+    () => splitTokensByLine(isProperties ? tokenizeProperties(code) : tokenizeJava(code)),
     [code, isProperties],
   );
-  const lineCount = useMemo(() => Math.max(1, code.split('\n').length), [code]);
+
+  useEffect(() => {
+    if (!highlightRange || !containerRef.current) return;
+    const target = containerRef.current.querySelector<HTMLElement>(
+      `[data-line="${highlightRange.startLine}"]`,
+    );
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+    }
+  }, [highlightRange?.startLine, highlightRange?.endLine, filePath, highlightRange]);
 
   return (
-    <div className="scroll-thin flex h-full overflow-auto bg-surface-2 font-mono text-[0.72rem] leading-[1.55]">
-      <div
-        aria-hidden="true"
-        className="sticky left-0 z-[1] select-none border-r border-border/70 bg-surface-2/95 px-2.5 py-3 text-right text-[0.65rem] text-subtle"
-      >
-        {Array.from({ length: lineCount }, (_, i) => (
-          <div key={i + 1}>{i + 1}</div>
-        ))}
+    <div
+      ref={containerRef}
+      className={`scroll-thin h-full overflow-auto bg-surface-2 font-mono ${
+        compact ? 'text-[0.68rem] leading-[1.45]' : 'text-[0.72rem] leading-[1.55]'
+      }`}
+    >
+      <div data-testid={testId} className="min-w-max py-2">
+        {lines.map((lineTokens, idx) => {
+          const lineNum = idx + 1;
+          const isHighlighted =
+            highlightRange != null &&
+            lineNum >= highlightRange.startLine &&
+            lineNum <= highlightRange.endLine;
+          return (
+            <div
+              key={lineNum}
+              data-line={lineNum}
+              data-highlighted={isHighlighted ? 'true' : undefined}
+              className={`flex transition-colors ${
+                isHighlighted
+                  ? 'border-l-2 border-accent bg-accent/12'
+                  : 'border-l-2 border-transparent hover:bg-surface-3/40'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`sticky left-0 z-[1] w-10 shrink-0 select-none border-r border-border/60 pr-2.5 text-right text-[0.65rem] ${
+                  isHighlighted
+                    ? 'bg-accent/15 font-semibold text-accent'
+                    : 'bg-surface-2/95 text-subtle'
+                }`}
+              >
+                {lineNum}
+              </span>
+              <span className="flex-1 whitespace-pre px-3 text-content">
+                {lineTokens.length === 0
+                  ? ' '
+                  : lineTokens.map((tok, i) =>
+                      tok.kind === 'plain' ? (
+                        <React.Fragment key={i}>{tok.text}</React.Fragment>
+                      ) : (
+                        <span key={i} className={TOKEN_CLASSES[tok.kind]}>
+                          {tok.text}
+                        </span>
+                      ),
+                    )}
+              </span>
+            </div>
+          );
+        })}
       </div>
-      <pre data-testid={testId} className="m-0 flex-1 whitespace-pre px-3 py-3 text-content">
-        {tokens.map((tok, i) =>
-          tok.kind === 'plain' ? (
-            <React.Fragment key={i}>{tok.text}</React.Fragment>
-          ) : (
-            <span key={i} className={TOKEN_CLASSES[tok.kind]}>
-              {tok.text}
-            </span>
-          ),
-        )}
-      </pre>
     </div>
   );
 };

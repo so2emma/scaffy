@@ -2,6 +2,8 @@ export interface FeatureMeta {
   id: string;
   label: string;
   enabledByDefault: boolean;
+  /** True when this capability is configured directly on workflows rather than via a manual project toggle. */
+  managedByWorkflows?: boolean;
 }
 
 export const FRAMEWORK_FEATURES: Record<string, FeatureMeta[]> = {
@@ -15,7 +17,7 @@ export const FRAMEWORK_FEATURES: Record<string, FeatureMeta[]> = {
     { id: 'adminPanel', label: 'Admin Panel', enabledByDefault: false },
     { id: 'safeRegeneration', label: 'Safe Regeneration (keep custom code)', enabledByDefault: false },
     { id: 'prodProfiles', label: 'Postgres / Prod Profiles', enabledByDefault: false },
-    { id: 'backgroundJobs', label: 'Background Jobs + State Machines', enabledByDefault: false },
+    { id: 'backgroundJobs', label: 'Background Jobs + State Machines', enabledByDefault: false, managedByWorkflows: true },
     { id: 'deployPipeline', label: 'CI/CD + One-Click Deploy', enabledByDefault: false },
   ],
   EXPRESS: [

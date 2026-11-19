@@ -56,9 +56,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const edges = useDiagramStore((state) => state.edges);
   const validationErrors = useDiagramStore((state) => state.validationErrors);
 
-  // Subscribe to workflow changes for cloud auto-save
+  // Subscribe to workflow changes for cloud auto-save & synced workflow runtime summary
   const workflows = useWorkflowStore((state) => state.workflows);
   const openNewWorkflowForEntity = useWorkflowUi((state) => state.openNewWorkflowForEntity);
+  const requestWorkflowTab = useWorkflowUi((state) => state.requestWorkflowTab);
+  const setWorkflowPanel = useWorkflowUi((state) => state.setPanel);
+  const setFeature = useDiagramStore((state) => state.setFeature);
+
+  const bgJobWorkflows = useMemo(
+    () => workflows.filter((w) => w.enabled && w.backgroundJob?.enabled),
+    [workflows],
+  );
+  const stateMachineSummary = useMemo(() => {
+    const names = new Set<string>();
+    for (const w of workflows) {
+      for (const sm of w.stateMachines ?? []) {
+        names.add(sm.entity && sm.field ? `${sm.entity}.${sm.field}` : sm.name);
+      }
+    }
+    return Array.from(names);
+  }, [workflows]);
+
+  // Keep enabledFeatures.backgroundJobs synced with workflow-level background job settings
+  useEffect(() => {
+    if (targetFramework !== 'SPRING_BOOT') return;
+    const shouldEnable = bgJobWorkflows.length > 0;
+    if (Boolean(enabledFeatures['backgroundJobs']) !== shouldEnable) {
+      setFeature('backgroundJobs', shouldEnable);
+    }
+  }, [targetFramework, bgJobWorkflows.length, enabledFeatures, setFeature]);
 
   const { user, currentProjectId, isCloudSaved, lastCloudSaveTime, setIsCloudSaved } =
     useAuthStore();
@@ -356,22 +382,84 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="border-t border-border pt-3.5">
           <span className="section-label block">Generator Features</span>
           <div className="flex flex-col gap-1">
-            {frameworkFeatures.map((feature) => (
-              <label
-                key={feature.id}
-                className="group flex cursor-pointer items-start gap-2.5 rounded-md px-2 py-1.5 text-sm text-content transition-colors hover:bg-surface-hover"
-                title={`Toggle ${feature.label}`}
-              >
-                <input
-                  type="checkbox"
-                  checked={!!enabledFeatures[feature.id]}
-                  onChange={() => toggleFeature(feature.id)}
-                  className="mt-0.5 h-4 w-4 cursor-pointer rounded accent-accent"
-                />
-                <span className="transition-colors group-hover:text-accent">{feature.label}</span>
-              </label>
-            ))}
+            {frameworkFeatures
+              .filter((feature) => !feature.managedByWorkflows)
+              .map((feature) => (
+                <label
+                  key={feature.id}
+                  className="group flex cursor-pointer items-start gap-2.5 rounded-md px-2 py-1.5 text-sm text-content transition-colors hover:bg-surface-hover"
+                  title={`Toggle ${feature.label}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={!!enabledFeatures[feature.id]}
+                    onChange={() => toggleFeature(feature.id)}
+                    className="mt-0.5 h-4 w-4 cursor-pointer rounded accent-accent"
+                  />
+                  <span className="transition-colors group-hover:text-accent">{feature.label}</span>
+                </label>
+              ))}
           </div>
+
+          {targetFramework === 'SPRING_BOOT' && (
+            <div
+              data-testid="sidebar-workflow-capabilities"
+              className="mt-2.5 rounded-lg border border-border bg-surface-2/70 p-2.5 text-xs"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 font-semibold text-content">
+                  <WorkflowIcon size={12} className="text-accent" aria-hidden="true" />
+                  <span>Workflow Runtime</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (workflows.length > 0) setWorkflowPanel('backgroundJob');
+                    requestWorkflowTab();
+                  }}
+                  className="text-[0.68rem] font-medium text-accent hover:underline"
+                >
+                  Configure
+                </button>
+              </div>
+              <div className="mt-1.5 space-y-1 text-[0.7rem] text-muted">
+                <div className="flex items-center justify-between gap-2">
+                  <span>Background jobs</span>
+                  <span
+                    className={`rounded px-1.5 py-0.5 font-mono text-[0.63rem] ${
+                      bgJobWorkflows.length > 0
+                        ? 'bg-accent/15 font-medium text-accent'
+                        : 'bg-surface-3 text-subtle'
+                    }`}
+                    title={
+                      bgJobWorkflows.length > 0
+                        ? `Enabled on: ${bgJobWorkflows.map((w) => w.name).join(', ')}`
+                        : 'Enable per workflow in Workflows -> Jobs'
+                    }
+                  >
+                    {bgJobWorkflows.length > 0 ? `${bgJobWorkflows.length} active` : 'Off'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span>State machines</span>
+                  <span
+                    className={`rounded px-1.5 py-0.5 font-mono text-[0.63rem] ${
+                      stateMachineSummary.length > 0
+                        ? 'bg-accent/15 font-medium text-accent'
+                        : 'bg-surface-3 text-subtle'
+                    }`}
+                    title={
+                      stateMachineSummary.length > 0
+                        ? stateMachineSummary.join(', ')
+                        : 'Define in Workflows -> States'
+                    }
+                  >
+                    {stateMachineSummary.length > 0 ? `${stateMachineSummary.length} defined` : 'None'}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </section>
 

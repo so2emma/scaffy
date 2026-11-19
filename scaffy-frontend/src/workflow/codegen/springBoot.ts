@@ -1,5 +1,5 @@
 import type { NodeConfig, WFNode, Workflow } from '../model';
-import { getNodeDef, stripBraces } from '../nodeDefs';
+import { describeCron, getNodeDef, stripBraces } from '../nodeDefs';
 import { outgoing, triggerOf, validateProject, javaClassName, type ErdEntity, type Issue } from '../graph';
 import { RUNTIME_FILES } from './springRuntime';
 
@@ -8,11 +8,47 @@ export interface GenOptions {
   features?: Record<string, boolean>;
 }
 
+export interface GeneratedFileMeta {
+  workflowId?: string;
+  workflowName?: string;
+  scope: 'workflow' | 'shared-runtime' | 'config';
+  purpose: string;
+}
+
+export interface NodeCodeLocation {
+  workflowId: string;
+  filePath: string;
+  methodName: string;
+  startLine: number;
+  endLine: number;
+}
+
+export interface GeneratedEndpoint {
+  workflow: string;
+  workflowId: string;
+  trigger: string;
+  kind: 'manual' | 'webhook' | 'schedule' | 'entity';
+  hasSecret?: boolean;
+}
+
 export interface GeneratedWorkflows {
   /** Paths relative to the project root. */
   files: Record<string, string>;
+  /** Metadata describing each generated file's ownership and purpose. */
+  fileMeta: Record<string, GeneratedFileMeta>;
+  /** Exact 1-based line ranges in generated files for each canvas node id. */
+  nodeLocations: Record<string, NodeCodeLocation>;
   skipped: { name: string; reason: string }[];
-  endpoints: { workflow: string; trigger: string }[];
+  endpoints: GeneratedEndpoint[];
+  /** Count of enabled, valid workflows included in the generated output. */
+  workflowCount: number;
+}
+
+export interface StepSnippet {
+  methodName: string;
+  code: string;
+  filePath: string;
+  lineRange?: { startLine: number; endLine: number };
 }
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -60,6 +96,8 @@ function eval_(t: string | undefined) {
 }
 
 interface WfGen {
+  workflowId: string;
+  workflowName: string;
   className: string;
   code: string;
   trigger: WFNode;
@@ -67,6 +105,191 @@ interface WfGen {
   usesMail: boolean;
   usesStateMachines: boolean;
   backgroundJob?: Workflow['backgroundJob'];
+  nodeRanges: { nodeId: string; methodName: string; startLine: number; endLine: number }[];
+}
+
+function renderNodeBody(
+  wf: Workflow,
+  node: WFNode,
+  entityMap: Map<string, ErdEntity>,
+  pkg: string,
+  imp: Imports,
+  call: (node: WFNode, handle: string, indent?: string) => string,
+  flags: { usesHttp: boolean; usesMail: boolean; usesStateMachines: boolean },
+): string {
+  const c: NodeConfig = node.data.config;
+  const ent = c.entity ? entityMap.get(c.entity) : undefined;
+  const pk = ent?.attributes.find((a) => a.primaryKey);
+  const importEntity = (name: string) => imp.add(`${pkg}.entity.${name}`);
+  const I = '        ';
+  const setters = (v: string) =>
+    (c.fields || [])
+      .filter((f) => f.name && !(node.data.kind === 'data.create' && pk && f.name === pk.name && pk.type !== 'String'))
+      .map((f) => {
+        const attr = ent?.attributes.find((a) => a.name === f.name);
+        if (!attr) return `${I}// Field "${comment(f.name)}" not found on ${comment(c.entity || 'entity')}\n`;
+        const t = javaType(ent!.name, attr);
+        if (attr.type === 'Enum') importEntity(t);
+        if (JDK_TYPES[t]) imp.add(JDK_TYPES[t]);
+        imp.add(`${pkg}.workflow.runtime.Conv`);
+        return `${I}${v}.set${cap(f.name)}(Conv.to(${eval_(f.value)}, ${t}.class));\n`;
+      })
+      .join('');
+
+  switch (node.data.kind) {
+    case 'trigger.manual':
+    case 'trigger.webhook':
+    case 'trigger.schedule':
+    case 'trigger.entity':
+      return call(node, 'next');
+    case 'data.find': {
+      if (!ent) return `${I}// Select an entity to query\n` + call(node, 'next');
+      importEntity(ent.name);
+      imp.add(`${pkg}.workflow.runtime.Q`);
+      const E = ent.name;
+      let body = '';
+      if (c.mode === 'byId') {
+        if (!pk) return `${I}// Entity ${E} needs a primary key for byId lookup\n` + call(node, 'next');
+        const idType = javaType(E, pk);
+        if (JDK_TYPES[idType]) imp.add(JDK_TYPES[idType]);
+        if (pk.type === 'Enum') importEntity(idType);
+        body = `${I}${E} found = Q.byId(em, ${E}.class, ${idType}.class, ${eval_(c.id)});\n`;
+      } else {
+        imp.add('java.util.List');
+        const filters = (c.filters || [])
+          .filter((f) => f.field)
+          .map((f) => `Q.f(${jstr(f.field)}, ${jstr(f.op)}, ${eval_(f.value)})`);
+        const fl = filters.length ? `List.of(\n${I}        ${filters.join(`,\n${I}        `)})` : 'List.of()';
+        const sort = c.sortField ? jstr(c.sortField) : 'null';
+        const desc = c.sortDir === 'desc' ? 'true' : 'false';
+        if (c.mode === 'first') body = `${I}${E} found = Q.first(em, ${E}.class, ${fl}, ${sort}, ${desc});\n`;
+        else body = `${I}List<${E}> found = Q.list(em, ${E}.class, ${fl}, ${sort}, ${desc}, ${c.limit ? String(Math.floor(c.limit)) : 'null'});\n`;
+      }
+      return body + `${I}ctx.put(${jstr(c.output || 'records')}, found);\n` + call(node, 'next');
+    }
+    case 'data.create': {
+      if (!ent) return `${I}// Select an entity to create\n` + call(node, 'next');
+      importEntity(ent.name);
+      return (
+        `${I}${ent.name} created = new ${ent.name}();\n${setters('created')}${I}em.persist(created);\n` +
+        `${I}ctx.put(${jstr(c.output || 'created')}, created);\n` +
+        call(node, 'next')
+      );
+    }
+    case 'data.update': {
+      if (!ent) return `${I}// Select an entity to update\n` + call(node, 'next');
+      importEntity(ent.name);
+      imp.add(`${pkg}.workflow.runtime.Q`);
+      let body = `${I}${ent.name} target = Q.managed(em, ${ent.name}.class, ${eval_(c.target)});\n${setters('target')}`;
+      const v = stripBraces(c.target);
+      if (IDENT.test(v)) body += `${I}ctx.put(${jstr(v)}, target);\n`;
+      return body + call(node, 'next');
+    }
+    case 'data.delete': {
+      if (!ent) return `${I}// Select an entity to delete\n` + call(node, 'next');
+      importEntity(ent.name);
+      imp.add(`${pkg}.workflow.runtime.Q`);
+      return `${I}em.remove(Q.managed(em, ${ent.name}.class, ${eval_(c.target)}));\n` + call(node, 'next');
+    }
+    case 'logic.if': {
+      const parts = (c.conditions || []).map((x) => `Expr.compare(${eval_(x.left)}, ${jstr(x.op)}, ${eval_(x.right)})`);
+      const joined = parts.length ? parts.join(c.match === 'any' ? `\n${I}        || ` : `\n${I}        && `) : 'false';
+      return `${I}boolean pass = ${joined};\n${I}if (pass) {\n${call(node, 'true', I + '    ') || `${I}    // "Yes" branch not connected\n`}${I}} else {\n${call(node, 'false', I + '    ') || `${I}    // "No" branch not connected\n`}${I}}\n`;
+    }
+    case 'logic.set':
+      return (c.assignments || []).map((a) => `${I}ctx.put(${jstr(a.name)}, ${eval_(a.value)});\n`).join('') + call(node, 'next');
+    case 'logic.math':
+      return `${I}ctx.put(${jstr(c.output || 'result')}, Expr.math(${eval_(c.left)}, ${jstr(c.op || '*')}, ${eval_(c.right)}));\n` + call(node, 'next');
+    case 'logic.aggregate':
+      return (
+        `${I}ctx.put(${jstr(c.output || 'total')}, Expr.aggregate(${eval_(c.source)}, ${jstr(c.aggOp || 'count')}, ${c.aggOp === 'count' ? 'null' : jstr(c.field)}));\n` +
+        call(node, 'next')
+      );
+    case 'control.forEach': {
+      const item = c.itemVar || 'item';
+      const each = call(node, 'each', I + '    ');
+      return `${I}for (Object item : Expr.list(${eval_(c.list)})) {\n${I}    ctx.put(${jstr(item)}, item);\n${each || `${I}    // "Each item" branch not connected\n`}${I}}\n${I}ctx.remove(${jstr(item)});\n${call(node, 'done')}`;
+    }
+    case 'control.stop':
+      if (c.outcome === 'error') {
+        imp.add(`${pkg}.workflow.runtime.WorkflowFailedException`);
+        return `${I}throw new WorkflowFailedException(Expr.str(${eval_(c.message)}));\n`;
+      }
+      return `${I}throw new WorkflowStop(Expr.str(${eval_(c.message)}), ${c.result ? eval_(c.result) : 'null'});\n`;
+    case 'http.request': {
+      flags.usesHttp = true;
+      imp.add(`${pkg}.workflow.runtime.WorkflowHttp`, 'java.util.LinkedHashMap');
+      const hs = (c.headers || [])
+        .filter((h) => h.name)
+        .map((h) => `${I}headers.put(${jstr(h.name)}, Expr.str(${eval_(h.value)}));\n`)
+        .join('');
+      const hasBody = c.body && c.method !== 'GET' && c.method !== 'DELETE';
+      return (
+        `${I}Map<String, String> headers = new LinkedHashMap<>();\n${hs}` +
+        `${I}Map<String, Object> response = http.send(${jstr(c.method || 'GET')}, Expr.str(${eval_(c.url)}), headers, ${hasBody ? `Expr.evalJson(${jstr(c.body)}, ctx)` : 'null'});\n` +
+        `${I}ctx.put(${jstr(c.output || 'response')}, response);\n` +
+        `${I}if (WorkflowHttp.isOk(response)) {\n${call(node, 'ok', I + '    ') || `${I}    // "Success" branch not connected\n`}${I}} else {\n${call(node, 'failed', I + '    ') || `${I}    // "Failed" branch not connected\n`}${I}}\n`
+      );
+    }
+    case 'notify.email':
+      flags.usesMail = true;
+      imp.add(`${pkg}.workflow.runtime.WorkflowMailer`);
+      return `${I}mailer.send(Expr.str(${eval_(c.to)}), Expr.str(${eval_(c.subject)}), Expr.str(${eval_(c.body)}));\n` + call(node, 'next');
+    case 'state.transition': {
+      flags.usesStateMachines = true;
+      const sm = (wf.stateMachines || []).find((m) => m.id === c.stateMachineId);
+      if (!sm) {
+        imp.add(`${pkg}.workflow.runtime.WorkflowFailedException`);
+        return `${I}throw new WorkflowFailedException("State machine not configured");\n`;
+      }
+      const smEnt = entityMap.get(sm.entity);
+      const smAttr = smEnt?.attributes.find((a) => a.name === sm.field);
+      if (!smEnt || !smAttr) {
+        imp.add(`${pkg}.workflow.runtime.WorkflowFailedException`);
+        return `${I}throw new WorkflowFailedException("State machine entity or field not found");\n`;
+      }
+      importEntity(sm.entity);
+      imp.add(`${pkg}.workflow.runtime.Q`, `${pkg}.workflow.runtime.StateMachineTransition`);
+      const enumType = javaType(sm.entity, smAttr);
+      importEntity(enumType);
+      const transitionsArray = sm.transitions
+        .map((t) => `new StateMachineTransition.Transition<>(${enumType}.${t.from}, ${enumType}.${t.to})`)
+        .join(', ');
+      const failedBranch = call(node, 'failed', I + '    ');
+      if (!failedBranch) imp.add(`${pkg}.workflow.runtime.WorkflowFailedException`);
+      return (
+        `${I}${sm.entity} target = Q.managed(em, ${sm.entity}.class, ${eval_(c.target)});\n` +
+        `${I}${enumType} targetState = Conv.to(${eval_(c.toState)}, ${enumType}.class);\n` +
+        `${I}StateMachineTransition<${enumType}> sm = new StateMachineTransition<>(${enumType}.class, List.of(${transitionsArray}));\n` +
+        `${I}${enumType} currentState = target.get${cap(sm.field)}();\n` +
+        `${I}if (sm.canTransition(currentState, targetState)) {\n` +
+        `${I}    target.set${cap(sm.field)}(targetState);\n` +
+        call(node, 'ok', I + '    ') +
+        `${I}} else {\n` +
+        `${I}    String msg = "Cannot transition from " + (currentState == null ? "null" : currentState.name()) + " to " + targetState.name();\n` +
+        (failedBranch || `${I}    throw new WorkflowFailedException(msg);\n`) +
+        `${I}}\n`
+      );
+    }
+  }
+}
+
+function buildStepOrder(wf: Workflow): string[] {
+  const trigger = triggerOf(wf);
+  const order: string[] = [];
+  if (trigger) {
+    const queue = [trigger.id];
+    while (queue.length) {
+      const id = queue.shift()!;
+      if (order.includes(id)) continue;
+      order.push(id);
+      wf.edges
+        .filter((e) => e.source === id)
+        .sort((a, b) => a.sourceHandle.localeCompare(b.sourceHandle))
+        .forEach((e) => queue.push(e.target));
+    }
+  }
+  return order;
 }
 
 function genWorkflow(wf: Workflow, entities: ErdEntity[], pkg: string): WfGen {
@@ -86,20 +309,9 @@ function genWorkflow(wf: Workflow, entities: ErdEntity[], pkg: string): WfGen {
     'java.util.List',
     'java.util.Map',
   );
-  const importEntity = (name: string) => imp.add(`${pkg}.entity.${name}`);
-  let usesHttp = false;
-  let usesMail = false;
-  let usesStateMachines = false;
+  const flags = { usesHttp: false, usesMail: false, usesStateMachines: false };
 
-  // Stable, readable method numbering: breadth-first from the trigger.
-  const order: string[] = [];
-  const queue = [trigger.id];
-  while (queue.length) {
-    const id = queue.shift()!;
-    if (order.includes(id)) continue;
-    order.push(id);
-    wf.edges.filter((e) => e.source === id).sort((a, b) => a.sourceHandle.localeCompare(b.sourceHandle)).forEach((e) => queue.push(e.target));
-  }
+  const order = buildStepOrder(wf);
   const byId = new Map(wf.nodes.map((n) => [n.id, n]));
   const methodName = (id: string) => `step${order.indexOf(id)}`;
   const call = (node: WFNode, handle: string, indent = '        ') => {
@@ -107,180 +319,25 @@ function genWorkflow(wf: Workflow, entities: ErdEntity[], pkg: string): WfGen {
     return e ? `${indent}${methodName(e.target)}(ctx);\n` : '';
   };
 
-  const methods: string[] = [];
+  const methodEntries: { nodeId: string; methodName: string; code: string }[] = [];
   for (const id of order) {
     const node = byId.get(id)!;
-    const c: NodeConfig = node.data.config;
     const def = getNodeDef(node.data.kind);
-    const ent = c.entity ? entityMap.get(c.entity) : undefined;
-    const pk = ent?.attributes.find((a) => a.primaryKey);
-    let body = '';
-    const I = '        ';
-    const setters = (v: string) =>
-      (c.fields || [])
-        .filter((f) => f.name && !(node.data.kind === 'data.create' && pk && f.name === pk.name && pk.type !== 'String'))
-        .map((f) => {
-          const attr = ent!.attributes.find((a) => a.name === f.name)!;
-          const t = javaType(ent!.name, attr);
-          if (attr.type === 'Enum') importEntity(t);
-          if (JDK_TYPES[t]) imp.add(JDK_TYPES[t]);
-          imp.add(`${pkg}.workflow.runtime.Conv`);
-          return `${I}${v}.set${cap(f.name)}(Conv.to(${eval_(f.value)}, ${t}.class));\n`;
-        })
-        .join('');
-
-    switch (node.data.kind) {
-      case 'trigger.manual':
-      case 'trigger.webhook':
-      case 'trigger.schedule':
-      case 'trigger.entity':
-        body = call(node, 'next');
-        break;
-      case 'data.find': {
-        importEntity(ent!.name);
-        imp.add(`${pkg}.workflow.runtime.Q`);
-        const E = ent!.name;
-        if (c.mode === 'byId') {
-          const idType = javaType(E, pk!);
-          if (JDK_TYPES[idType]) imp.add(JDK_TYPES[idType]);
-          if (pk!.type === 'Enum') importEntity(idType);
-          body = `${I}${E} found = Q.byId(em, ${E}.class, ${idType}.class, ${eval_(c.id)});\n`;
-        } else {
-          imp.add('java.util.List');
-          const filters = (c.filters || []).map((f) => `Q.f(${jstr(f.field)}, ${jstr(f.op)}, ${eval_(f.value)})`);
-          const fl = filters.length ? `List.of(\n${I}        ${filters.join(`,\n${I}        `)})` : 'List.of()';
-          const sort = c.sortField ? jstr(c.sortField) : 'null';
-          const desc = c.sortDir === 'desc' ? 'true' : 'false';
-          if (c.mode === 'first') body = `${I}${E} found = Q.first(em, ${E}.class, ${fl}, ${sort}, ${desc});\n`;
-          else body = `${I}List<${E}> found = Q.list(em, ${E}.class, ${fl}, ${sort}, ${desc}, ${c.limit ? String(Math.floor(c.limit)) : 'null'});\n`;
-        }
-        body += `${I}ctx.put(${jstr(c.output)}, found);\n` + call(node, 'next');
-        break;
-      }
-      case 'data.create': {
-        importEntity(ent!.name);
-        body = `${I}${ent!.name} created = new ${ent!.name}();\n${setters('created')}${I}em.persist(created);\n`;
-        body += `${I}ctx.put(${jstr(c.output)}, created);\n` + call(node, 'next');
-        break;
-      }
-      case 'data.update': {
-        importEntity(ent!.name);
-        imp.add(`${pkg}.workflow.runtime.Q`);
-        body = `${I}${ent!.name} target = Q.managed(em, ${ent!.name}.class, ${eval_(c.target)});\n${setters('target')}`;
-        const v = stripBraces(c.target);
-        if (IDENT.test(v)) body += `${I}ctx.put(${jstr(v)}, target);\n`;
-        body += call(node, 'next');
-        break;
-      }
-      case 'data.delete': {
-        importEntity(ent!.name);
-        imp.add(`${pkg}.workflow.runtime.Q`);
-        body = `${I}em.remove(Q.managed(em, ${ent!.name}.class, ${eval_(c.target)}));\n` + call(node, 'next');
-        break;
-      }
-      case 'logic.if': {
-        const parts = (c.conditions || []).map((x) => `Expr.compare(${eval_(x.left)}, ${jstr(x.op)}, ${eval_(x.right)})`);
-        const joined = parts.length ? parts.join(c.match === 'any' ? `\n${I}        || ` : `\n${I}        && `) : 'false';
-        body = `${I}boolean pass = ${joined};\n${I}if (pass) {\n${call(node, 'true', I + '    ') || `${I}    // "Yes" branch not connected\n`}${I}} else {\n${call(node, 'false', I + '    ') || `${I}    // "No" branch not connected\n`}${I}}\n`;
-        break;
-      }
-      case 'logic.set':
-        body = (c.assignments || []).map((a) => `${I}ctx.put(${jstr(a.name)}, ${eval_(a.value)});\n`).join('') + call(node, 'next');
-        break;
-      case 'logic.math':
-        body = `${I}ctx.put(${jstr(c.output)}, Expr.math(${eval_(c.left)}, ${jstr(c.op || '*')}, ${eval_(c.right)}));\n` + call(node, 'next');
-        break;
-      case 'logic.aggregate':
-        body =
-          `${I}ctx.put(${jstr(c.output)}, Expr.aggregate(${eval_(c.source)}, ${jstr(c.aggOp || 'count')}, ${c.aggOp === 'count' ? 'null' : jstr(c.field)}));\n` +
-          call(node, 'next');
-        break;
-      case 'control.forEach': {
-        const item = c.itemVar || 'item';
-        const each = call(node, 'each', I + '    ');
-        body = `${I}for (Object item : Expr.list(${eval_(c.list)})) {\n${I}    ctx.put(${jstr(item)}, item);\n${each || `${I}    // "Each item" branch not connected\n`}${I}}\n${I}ctx.remove(${jstr(item)});\n${call(node, 'done')}`;
-        break;
-      }
-      case 'control.stop':
-        if (c.outcome === 'error') {
-          imp.add(`${pkg}.workflow.runtime.WorkflowFailedException`);
-          body = `${I}throw new WorkflowFailedException(Expr.str(${eval_(c.message)}));\n`;
-        } else {
-          body = `${I}throw new WorkflowStop(Expr.str(${eval_(c.message)}), ${c.result ? eval_(c.result) : 'null'});\n`;
-        }
-        break;
-      case 'http.request': {
-        usesHttp = true;
-        imp.add(`${pkg}.workflow.runtime.WorkflowHttp`, 'java.util.LinkedHashMap');
-        const hs = (c.headers || [])
-          .filter((h) => h.name)
-          .map((h) => `${I}headers.put(${jstr(h.name)}, Expr.str(${eval_(h.value)}));\n`)
-          .join('');
-        const hasBody = c.body && c.method !== 'GET' && c.method !== 'DELETE';
-        body =
-          `${I}Map<String, String> headers = new LinkedHashMap<>();\n${hs}` +
-          `${I}Map<String, Object> response = http.send(${jstr(c.method || 'GET')}, Expr.str(${eval_(c.url)}), headers, ${hasBody ? `Expr.evalJson(${jstr(c.body)}, ctx)` : 'null'});\n` +
-          `${I}ctx.put(${jstr(c.output)}, response);\n` +
-          `${I}if (WorkflowHttp.isOk(response)) {\n${call(node, 'ok', I + '    ') || `${I}    // "Success" branch not connected\n`}${I}} else {\n${call(node, 'failed', I + '    ') || `${I}    // "Failed" branch not connected\n`}${I}}\n`;
-        break;
-      }
-      case 'notify.email':
-        usesMail = true;
-        imp.add(`${pkg}.workflow.runtime.WorkflowMailer`);
-        body = `${I}mailer.send(Expr.str(${eval_(c.to)}), Expr.str(${eval_(c.subject)}), Expr.str(${eval_(c.body)}));\n` + call(node, 'next');
-        break;
-      case 'state.transition': {
-        usesStateMachines = true;
-        const sm = (wf.stateMachines || []).find((m) => m.id === c.stateMachineId);
-        if (!sm) {
-          imp.add(`${pkg}.workflow.runtime.WorkflowFailedException`);
-          body = `${I}throw new WorkflowFailedException("State machine not configured");\n`;
-          break;
-        }
-        const smEnt = entityMap.get(sm.entity);
-        if (!smEnt) {
-          imp.add(`${pkg}.workflow.runtime.WorkflowFailedException`);
-          body = `${I}throw new WorkflowFailedException("State machine entity not found");\n`;
-          break;
-        }
-        importEntity(sm.entity);
-        imp.add(`${pkg}.workflow.runtime.Q`, `${pkg}.workflow.runtime.StateMachineTransition`);
-        const enumType = javaType(sm.entity, smEnt.attributes.find((a) => a.name === sm.field)!);
-        importEntity(enumType);
-        const transitionsArray = sm.transitions
-          .map((t) => `new StateMachineTransition.Transition<>(${enumType}.${t.from}, ${enumType}.${t.to})`)
-          .join(', ');
-        const failedBranch = call(node, 'failed', I + '    ');
-        if (!failedBranch) imp.add(`${pkg}.workflow.runtime.WorkflowFailedException`);
-        body =
-          `${I}${sm.entity} target = Q.managed(em, ${sm.entity}.class, ${eval_(c.target)});\n` +
-          `${I}${enumType} targetState = Conv.to(${eval_(c.toState)}, ${enumType}.class);\n` +
-          `${I}StateMachineTransition<${enumType}> sm = new StateMachineTransition<>(${enumType}.class, List.of(${transitionsArray}));\n` +
-          `${I}${enumType} currentState = target.get${cap(sm.field)}();\n` +
-          `${I}if (sm.canTransition(currentState, targetState)) {\n` +
-          `${I}    target.set${cap(sm.field)}(targetState);\n` +
-          call(node, 'ok', I + '    ') +
-          `${I}} else {\n` +
-          `${I}    String msg = "Cannot transition from " + (currentState == null ? "null" : currentState.name()) + " to " + targetState.name();\n` +
-          (failedBranch || `${I}    throw new WorkflowFailedException(msg);\n`) +
-          `${I}}\n`;
-        break;
-      }
-    }
-    methods.push(
-      `    /** ${comment(def.label)}: ${comment(node.data.title)} */\n    private void ${methodName(id)}(Map<String, Object> ctx) {\n${body || '        // nothing to do\n'}    }`,
-    );
+    const body = renderNodeBody(wf, node, entityMap, pkg, imp, call, flags);
+    const mName = methodName(id);
+    const methodCode = `    /** ${comment(def.label)}: ${comment(node.data.title)} */\n    private void ${mName}(Map<String, Object> ctx) {\n${body || '        // nothing to do\n'}    }`;
+    methodEntries.push({ nodeId: id, methodName: mName, code: methodCode });
   }
 
   const isEvent = trigger.data.kind === 'trigger.entity';
   if (isEvent) imp.add('org.springframework.transaction.annotation.Propagation');
   const fields: string[] = ['    @PersistenceContext\n    private EntityManager em;'];
   const ctorArgs: string[] = [];
-  if (usesHttp) {
+  if (flags.usesHttp) {
     fields.push('    private final WorkflowHttp http;');
     ctorArgs.push('WorkflowHttp http');
   }
-  if (usesMail) {
+  if (flags.usesMail) {
     fields.push('    private final WorkflowMailer mailer;');
     ctorArgs.push('WorkflowMailer mailer');
   }
@@ -288,7 +345,7 @@ function genWorkflow(wf: Workflow, entities: ErdEntity[], pkg: string): WfGen {
     ? `\n    public ${className}(${ctorArgs.join(', ')}) {\n${ctorArgs.map((a) => `        this.${a.split(' ')[1]} = ${a.split(' ')[1]};`).join('\n')}\n    }\n`
     : '';
 
-  const code = `package ${pkg}.workflow;
+  const prefix = `package ${pkg}.workflow;
 
 ${imp.render()}
 
@@ -316,18 +373,73 @@ ${ctor}
         }
     }
 
-${methods.join('\n\n')}
+`;
+
+  const nodeRanges: WfGen['nodeRanges'] = [];
+  let currentLine = prefix.split('\n').length;
+  for (const entry of methodEntries) {
+    const linesCount = entry.code.split('\n').length;
+    const startLine = currentLine;
+    const endLine = startLine + linesCount - 1;
+    nodeRanges.push({ nodeId: entry.nodeId, methodName: entry.methodName, startLine, endLine });
+    currentLine = endLine + 2; // blank line between methods
+  }
+
+  const code = `${prefix}${methodEntries.map((m) => m.code).join('\n\n')}
 }
 `;
   return {
+    workflowId: wf.id,
+    workflowName: wf.name,
     className,
     code,
     trigger,
-    usesHttp,
-    usesMail,
-    usesStateMachines,
+    usesHttp: flags.usesHttp,
+    usesMail: flags.usesMail,
+    usesStateMachines: flags.usesStateMachines,
     backgroundJob: wf.backgroundJob,
+    nodeRanges,
   };
+}
+
+/** Generates a live Java method preview for a single step (works even when other steps are incomplete). */
+export function generateStepSnippet(
+  wf: Workflow,
+  nodeId: string,
+  entities: ErdEntity[],
+  basePackage: string,
+): StepSnippet | null {
+  const node = wf.nodes.find((n) => n.id === nodeId);
+  if (!node) return null;
+  const className = javaClassName(wf.name);
+  const pkgPath = `src/main/java/${basePackage.replace(/\./g, '/')}/workflow/`;
+  const filePath = `${pkgPath}${className}.java`;
+  const order = buildStepOrder(wf);
+  const idx = order.indexOf(nodeId);
+  const methodName = (id: string) => {
+    const pos = order.indexOf(id);
+    return pos >= 0 ? `step${pos}` : 'stepUnconnected';
+  };
+  const call = (n: WFNode, handle: string, indent = '        ') => {
+    const e = outgoing(wf.edges, n.id, handle)[0];
+    return e ? `${indent}${methodName(e.target)}(ctx);\n` : '';
+  };
+  const entityMap = new Map(entities.map((e) => [e.name, e]));
+  const imp = new Imports();
+  const flags = { usesHttp: false, usesMail: false, usesStateMachines: false };
+  const def = getNodeDef(node.data.kind);
+  const body = renderNodeBody(wf, node, entityMap, basePackage, imp, call, flags);
+  const mName = idx >= 0 ? `step${idx}` : 'stepUnconnected';
+  const snippetCode = `/** ${comment(def.label)}: ${comment(node.data.title)} */\nprivate void ${mName}(Map<String, Object> ctx) {\n${body.replace(/^    /gm, '') || '    // nothing to do\n'}}`;
+
+  let lineRange: { startLine: number; endLine: number } | undefined;
+  if (idx >= 0 && triggerOf(wf)) {
+    const full = generateWorkflowsSpring([wf], entities, { basePackage });
+    const loc = full.nodeLocations[nodeId];
+    if (loc) lineRange = { startLine: loc.startLine, endLine: loc.endLine };
+  }
+
+  return { methodName: mName, code: snippetCode, filePath, lineRange };
 }
 
 function genController(g: WfGen, pkg: string, secretKey: string | null): string {
@@ -550,12 +662,37 @@ ${cases}
 `;
 }
 
+const RUNTIME_PURPOSES: Record<string, string> = {
+  'Expr.java': 'Template {{expression}}, comparison, math, and aggregation engine',
+  'Conv.java': 'Safe type converter from workflow values to JPA entity field types',
+  'Q.java': 'JPA Criteria query and managed-entity helper for Find/Update/Delete steps',
+  'WorkflowResult.java': 'Immutable outcome record returned by workflow executions',
+  'WorkflowStop.java': 'Early-exit signal for successful Stop steps (commits transaction)',
+  'WorkflowFailedException.java': 'Failure exception for error Stop steps (rolls back transaction)',
+  'WorkflowResponses.java': 'HTTP response builder and constant-time X-Webhook-Secret verifier',
+  'WorkflowHttp.java': 'Outbound HTTP client for HTTP request steps',
+  'WorkflowMailer.java': 'Email sender with JavaMailSender / structured log fallback',
+  'RecordChangedEvent.java': 'Spring application event representing an entity create/update/delete',
+  'WorkflowEntityEvents.java': 'Hibernate listener bridging entity CRUD operations to workflows',
+  'WorkflowSchedulingConfig.java': 'Enables Spring @Scheduled execution for cron-triggered workflows',
+  'WorkflowPropertiesConfig.java': 'Loads workflow properties and webhook secrets from workflows.properties',
+  'WorkflowProperties.java': 'Typed @ConfigurationProperties for workflow settings and secrets',
+  'StateMachineTransition.java': 'Validates allowed enum state transitions at runtime',
+  'WorkflowJob.java': 'JPA entity persisting background workflow jobs and retry state',
+  'WorkflowJobRepository.java': 'Spring Data repository for querying workflow_jobs',
+  'AsyncConfig.java': 'Thread pool and task scheduler configuration for background jobs',
+  'WorkflowJobService.java': 'Enqueues, runs, schedules retries, and recovers background workflow jobs',
+  'WorkflowJobController.java': 'REST API (/api/workflow-jobs) to inspect and retry background jobs',
+};
+
 export function generateWorkflowsSpring(workflows: Workflow[], entities: ErdEntity[], opts: GenOptions): GeneratedWorkflows {
   const pkg = opts.basePackage;
   const pkgPath = `src/main/java/${pkg.replace(/\./g, '/')}/workflow/`;
   const files: Record<string, string> = {};
+  const fileMeta: Record<string, GeneratedFileMeta> = {};
+  const nodeLocations: Record<string, NodeCodeLocation> = {};
   const skipped: GeneratedWorkflows['skipped'] = [];
-  const endpoints: GeneratedWorkflows['endpoints'] = [];
+  const endpoints: GeneratedEndpoint[] = [];
   const backgroundJobsEnabled = opts.features?.backgroundJobs ?? false;
 
   const issues = validateProject(workflows, entities);
@@ -569,32 +706,93 @@ export function generateWorkflowsSpring(workflows: Workflow[], entities: ErdEnti
     if (errs.length) skipped.push({ name: wf.name, reason: `${errs.length} problem(s): ${errs[0].message}` });
     else ok.push(wf);
   }
-  if (!ok.length) return { files, skipped, endpoints };
+  if (!ok.length) return { files, fileMeta, nodeLocations, skipped, endpoints, workflowCount: 0 };
 
   const gens = ok.map((wf) => genWorkflow(wf, entities, pkg));
   const props: string[] = [];
+  const propsWorkflowIds: string[] = [];
   for (const g of gens) {
-    files[`${pkgPath}${g.className}.java`] = g.code;
+    const servicePath = `${pkgPath}${g.className}.java`;
+    files[servicePath] = g.code;
+    const isEvent = g.trigger.data.kind === 'trigger.entity';
+    fileMeta[servicePath] = {
+      workflowId: g.workflowId,
+      workflowName: g.workflowName,
+      scope: 'workflow',
+      purpose: `Spring @Service executing "${g.workflowName}" steps (${isEvent ? '@Transactional(REQUIRES_NEW)' : '@Transactional'})`,
+    };
+    for (const r of g.nodeRanges) {
+      nodeLocations[r.nodeId] = {
+        workflowId: g.workflowId,
+        filePath: servicePath,
+        methodName: r.methodName,
+        startLine: r.startLine,
+        endLine: r.endLine,
+      };
+    }
+
     const t = g.trigger.data;
+    const isAsync = Boolean(g.backgroundJob?.enabled);
     if (t.kind === 'trigger.manual' || t.kind === 'trigger.webhook') {
       let key: string | null = null;
-      if (t.kind === 'trigger.webhook' && t.config.secret) {
+      const isWebhook = t.kind === 'trigger.webhook';
+      const hasSecret = isWebhook && Boolean(t.config.secret?.trim());
+      if (hasSecret && t.config.secret) {
         key = `scaffy.workflows.${kebab(g.className)}.webhook-secret`;
         const env = kebab(g.className).replace(/-/g, '_').toUpperCase() + '_WEBHOOK_SECRET';
         props.push(`# Override with the ${env} environment variable in production`);
         props.push(`${key}=\${${env}:${t.config.secret.replace(/\\/g, '\\\\')}}`);
+        propsWorkflowIds.push(g.workflowId);
       }
-      files[`${pkgPath}${g.className}Controller.java`] = genController(g, pkg, key);
-      endpoints.push({ workflow: g.className, trigger: `POST ${t.kind === 'trigger.webhook' ? t.config.path : '/api/workflows/' + t.config.path}` });
+      const ctrlPath = `${pkgPath}${g.className}Controller.java`;
+      const routePath = isWebhook ? t.config.path : '/api/workflows/' + t.config.path;
+      files[ctrlPath] = genController(g, pkg, key);
+      fileMeta[ctrlPath] = {
+        workflowId: g.workflowId,
+        workflowName: g.workflowName,
+        scope: 'workflow',
+        purpose: `REST ${isWebhook ? 'webhook' : 'trigger'} POST ${routePath}${hasSecret ? ' (X-Webhook-Secret verified)' : ''}${isAsync ? ' · HTTP 202 async' : ''}`,
+      };
+      endpoints.push({
+        workflow: g.className,
+        workflowId: g.workflowId,
+        trigger: `POST ${routePath}`,
+        kind: isWebhook ? 'webhook' : 'manual',
+        hasSecret,
+      });
     } else if (t.kind === 'trigger.schedule') {
-      files[`${pkgPath}${g.className}Schedule.java`] = genSchedule(g, pkg);
-      endpoints.push({ workflow: g.className, trigger: `cron ${t.config.cron}` });
+      const schedPath = `${pkgPath}${g.className}Schedule.java`;
+      files[schedPath] = genSchedule(g, pkg);
+      fileMeta[schedPath] = {
+        workflowId: g.workflowId,
+        workflowName: g.workflowName,
+        scope: 'workflow',
+        purpose: `Scheduled @Scheduled trigger (${describeCron(t.config.cron)})${isAsync ? ' · queued job' : ''}`,
+      };
+      endpoints.push({
+        workflow: g.className,
+        workflowId: g.workflowId,
+        trigger: `cron ${t.config.cron}`,
+        kind: 'schedule',
+      });
     } else {
-      endpoints.push({ workflow: g.className, trigger: `${t.config.entity} ${t.config.event}` });
+      endpoints.push({
+        workflow: g.className,
+        workflowId: g.workflowId,
+        trigger: `${t.config.entity} ${t.config.event}`,
+        kind: 'entity',
+      });
     }
   }
   const events = gens.filter((g) => g.trigger.data.kind === 'trigger.entity');
-  if (events.length) files[`${pkgPath}WorkflowEventDispatcher.java`] = genDispatcher(events, pkg);
+  if (events.length) {
+    const dispPath = `${pkgPath}WorkflowEventDispatcher.java`;
+    files[dispPath] = genDispatcher(events, pkg);
+    fileMeta[dispPath] = {
+      scope: 'shared-runtime',
+      purpose: `Transactional listener routing ${events.length} entity CRUD trigger${events.length > 1 ? 's' : ''} after commit`,
+    };
+  }
 
   const needs = {
     http: gens.some((g) => g.usesHttp),
@@ -606,7 +804,22 @@ export function generateWorkflowsSpring(workflows: Workflow[], entities: ErdEnti
     backgroundJobs: backgroundJobsEnabled || ok.some((wf) => Boolean(wf.backgroundJob?.enabled)),
     stateMachines: gens.some((g) => g.usesStateMachines) || ok.some((wf) => (wf.stateMachines?.length ?? 0) > 0),
   };
-  for (const [name, content] of Object.entries(RUNTIME_FILES(pkg, needs))) files[`${pkgPath}runtime/${name}`] = content;
-  if (props.length) files['src/main/resources/workflows.properties'] = props.join('\n') + '\n';
-  return { files, skipped, endpoints };
+  for (const [name, content] of Object.entries(RUNTIME_FILES(pkg, needs))) {
+    const runtimePath = `${pkgPath}runtime/${name}`;
+    files[runtimePath] = content;
+    fileMeta[runtimePath] = {
+      scope: 'shared-runtime',
+      purpose: RUNTIME_PURPOSES[name] ?? 'Shared workflow runtime support class',
+    };
+  }
+  if (props.length) {
+    const propsPath = 'src/main/resources/workflows.properties';
+    files[propsPath] = props.join('\n') + '\n';
+    fileMeta[propsPath] = {
+      workflowId: propsWorkflowIds.length === 1 ? propsWorkflowIds[0] : undefined,
+      scope: 'config',
+      purpose: 'Externalized webhook secrets and workflow configuration defaults',
+    };
+  }
+  return { files, fileMeta, nodeLocations, skipped, endpoints, workflowCount: ok.length };
 }

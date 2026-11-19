@@ -15,6 +15,7 @@ import {
 import '@xyflow/react/dist/style.css';
 import {
   AlertTriangle,
+  ArrowRightLeft,
   ArrowUpRight,
   CheckCircle2,
   ChevronsLeft,
@@ -25,6 +26,7 @@ import {
   FileCode2,
   FlaskConical,
   GitCommit,
+  Info,
   LayoutGrid,
   Map as MapIcon,
   Maximize2,
@@ -49,6 +51,8 @@ import {
 } from '../../workflow/graph';
 import useWorkflowStore, { canConnect, useActiveWorkflow, type AddStepTarget } from '../../store/useWorkflowStore';
 import { useDiagramStore } from '../../store/useDiagramStore';
+import { AVAILABLE_FRAMEWORKS } from '../FrameworkSelectorModal';
+import { useToast } from '../../hooks/useToast';
 import { IssuesContext, WorkflowEdge, WorkflowNodeCard } from './NodeAndEdge';
 import { StepInspector } from './StepInspector';
 import { TestPanel } from './TestPanel';
@@ -393,7 +397,9 @@ const Canvas: React.FC<{ wf: Workflow; showMinimap: boolean }> = ({ wf, showMini
         onEdgesChange={onEdgesChange}
         onConnect={(c: Connection) => connect(c)}
         isValidConnection={isValidConnection}
-        onNodeClick={() => setPanel('step')}
+        onNodeClick={() => {
+          if (panel !== 'code') setPanel('step');
+        }}
         onPaneClick={() => panel === 'step' && setPanel(null)}
         onNodeDragStart={() => snapshot()}
         onDragOver={(e) => {
@@ -553,13 +559,19 @@ export const WorkflowWorkspace: React.FC = () => {
   const pendingNewWorkflow = useWorkflowUi((s) => s.pendingNewWorkflow);
   const consumePendingNewWorkflow = useWorkflowUi((s) => s.consumePendingNewWorkflow);
   const entities = useErdEntities();
+  const targetFramework = useDiagramStore((s) => s.targetFramework);
+  const setTargetFramework = useDiagramStore((s) => s.setTargetFramework);
+  const { showToast } = useToast();
   const [dialog, setDialog] = useState(false);
   const isDialogOpen = dialog || Boolean(pendingNewWorkflow);
   const [collapsed, setCollapsed] = useState(false);
   const [showIssues, setShowIssues] = useState(false);
   const [showEntitiesMenu, setShowEntitiesMenu] = useState(false);
   const [showMinimap, setShowMinimap] = useState(true);
+  const [showFrameworkPlan, setShowFrameworkPlan] = useState(false);
   const topBarRef = useRef<HTMLDivElement>(null);
+  const currentFrameworkLabel =
+    AVAILABLE_FRAMEWORKS.find((fw) => fw.id === targetFramework)?.displayName ?? targetFramework;
 
   // Keep a valid workflow selected.
   useEffect(() => {
@@ -626,6 +638,53 @@ export const WorkflowWorkspace: React.FC = () => {
       <LeftRail issues={issueMap} onNew={() => setDialog(true)} collapsed={collapsed} setCollapsed={setCollapsed} />
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-canvas">
+        {targetFramework !== 'SPRING_BOOT' && (
+          <div
+            data-testid="workflow-framework-banner"
+            role="status"
+            className="shrink-0 border-b border-warning/35 bg-warning/10 px-3 py-2 text-xs text-content"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <Info size={14} className="shrink-0 text-warning" aria-hidden="true" />
+                <span className="min-w-0">
+                  Target framework is <strong>{currentFrameworkLabel}</strong>. You can design and simulate workflows
+                  here, while automated workflow code generation currently emits Java for{' '}
+                  <strong>Spring Boot</strong>.
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowFrameworkPlan((v) => !v)}
+                  aria-expanded={showFrameworkPlan}
+                  className="btn btn-ghost btn-sm !px-2 !py-1 !text-[0.7rem]"
+                >
+                  {showFrameworkPlan ? 'Hide details' : 'Multi-framework status'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTargetFramework('SPRING_BOOT');
+                    showToast('Switched project target framework to Spring Boot', 'success');
+                  }}
+                  className="btn btn-primary btn-sm !px-2.5 !py-1 !text-[0.7rem]"
+                >
+                  <ArrowRightLeft size={12} aria-hidden="true" />
+                  Switch to Spring Boot
+                </button>
+              </div>
+            </div>
+            {showFrameworkPlan && (
+              <p className="mt-1.5 border-t border-warning/25 pt-1.5 text-[0.7rem] text-muted">
+                Workflow graphs are stored in a framework-agnostic JSON IR (triggers, entity queries, conditions,
+                loops, HTTP/email, and state machines). The Spring Boot emitter compiles this IR into transactional
+                Java services, controllers, and runtime helpers; additional emitters (Express, FastAPI, NestJS) plug
+                into the same IR without changing your saved workflows.
+              </p>
+            )}
+          </div>
+        )}
         {!wf ? (
           <div className="flex h-full items-center justify-center p-6">
             <div className="max-w-md rounded-xl border border-border bg-surface p-8 text-center shadow-lg">
@@ -842,7 +901,14 @@ export const WorkflowWorkspace: React.FC = () => {
                       />
                     )}
                     {panel === 'code' && (
-                      <CodePanel workflows={workflows} active={wf} entities={entities} onClose={() => setPanel(null)} />
+                      <CodePanel
+                        workflows={workflows}
+                        active={wf}
+                        entities={entities}
+                        selectedNodeId={selected?.id ?? null}
+                        onInspectStep={() => setPanel('step')}
+                        onClose={() => setPanel(null)}
+                      />
                     )}
                     {panel === 'stateMachines' && (
                       <StateMachinePanel wf={wf} entities={entities} issues={issues} onClose={() => setPanel(null)} />

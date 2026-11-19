@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, ArrowUpRight, Braces, Check, Copy, Database, Plus, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, Braces, Check, Code2, Copy, Database, Plus, Trash2, X } from 'lucide-react';
 import type { NodeConfig, WFNode } from '../../workflow/model';
 import {
   CATEGORY_META,
@@ -20,7 +20,10 @@ import {
   type Issue,
   type ScopeVar,
 } from '../../workflow/graph';
+import { generateStepSnippet } from '../../workflow/codegen/springBoot';
 import useWorkflowStore, { useActiveWorkflow } from '../../store/useWorkflowStore';
+import { useDiagramStore } from '../../store/useDiagramStore';
+import { CodeHighlight } from './CodeHighlight';
 import { ICONS, useWorkflowUi } from './shared';
 
 // ───────────────────────── Variable-aware input ─────────────────────────
@@ -645,6 +648,9 @@ export const StepInspector: React.FC<{ node: WFNode; issues: Issue[]; entities: 
   const deleteNode = useWorkflowStore((s) => s.deleteNode);
   const changeTrigger = useWorkflowStore((s) => s.changeTrigger);
   const jumpToErdEntity = useWorkflowUi((s) => s.jumpToErdEntity);
+  const setPanel = useWorkflowUi((s) => s.setPanel);
+  const basePackage = useDiagramStore((s) => s.basePackage);
+  const targetFramework = useDiagramStore((s) => s.targetFramework);
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
 
   const def = getNodeDef(node.data.kind);
@@ -653,6 +659,10 @@ export const StepInspector: React.FC<{ node: WFNode; issues: Issue[]; entities: 
   const scope = useMemo(() => (wf ? scopeFor(wf, node.id) : []), [wf, node.id]);
   const vars = useMemo(() => varOptions(scope, entities), [scope, entities]);
   const entityUsage = useMemo(() => (wf ? analyzeWorkflowEntities(wf, entities) : []), [wf, entities]);
+  const snippet = useMemo(
+    () => (wf && targetFramework === 'SPRING_BOOT' ? generateStepSnippet(wf, node.id, entities, basePackage) : null),
+    [wf, node.id, entities, basePackage, targetFramework],
+  );
   const set = (patch: Partial<NodeConfig>) => updateConfig(node.id, patch);
   const trigger = isTrigger(node.data.kind);
   const stateMachines = wf?.stateMachines ?? [];
@@ -822,6 +832,39 @@ export const StepInspector: React.FC<{ node: WFNode; issues: Issue[]; entities: 
                 );
               })}
             </ul>
+          </details>
+        )}
+
+        {snippet && (
+          <details
+            data-testid="step-java-snippet"
+            className="rounded-md border border-border bg-surface-2/50 text-xs"
+          >
+            <summary className="flex cursor-pointer select-none items-center justify-between gap-2 px-3 py-2 font-medium text-content">
+              <span className="inline-flex items-center gap-1.5">
+                <Code2 size={13} className="text-accent" aria-hidden="true" />
+                <span>Generated Java snippet</span>
+              </span>
+              <span className="font-mono text-[0.65rem] text-subtle">{snippet.methodName}()</span>
+            </summary>
+            <div className="border-t border-border">
+              <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-surface px-2.5 py-1 text-[0.65rem] text-muted">
+                <span className="truncate font-mono" title={snippet.filePath}>
+                  {snippet.filePath.split('/').pop()}
+                  {snippet.lineRange ? ` · L${snippet.lineRange.startLine}–L${snippet.lineRange.endLine}` : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPanel('code')}
+                  className="shrink-0 font-medium text-accent hover:underline"
+                >
+                  Open full code
+                </button>
+              </div>
+              <div className="max-h-56 overflow-hidden">
+                <CodeHighlight code={snippet.code} filePath={snippet.filePath} compact />
+              </div>
+            </div>
           </details>
         )}
       </div>

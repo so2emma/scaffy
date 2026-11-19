@@ -417,7 +417,7 @@ export const CodePanel: React.FC<{
             {explorerOpen && (
               <div
                 data-testid="workflow-file-explorer"
-                className="scroll-thin mt-2 max-h-40 space-y-2 overflow-y-auto pr-1"
+                className="scroll-thin mt-2 max-h-32 space-y-2 overflow-y-auto pr-1"
               >
                 {groups.map((group) => (
                   <div key={group.key}>

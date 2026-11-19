@@ -19,12 +19,12 @@ const BRANCH_LABELS: Record<string, string> = {
 };
 
 const BRANCH_PILL_STYLES: Record<string, string> = {
-  true: 'border-success/40 bg-success/10 text-success',
-  ok: 'border-success/40 bg-success/10 text-success',
-  false: 'border-border-strong bg-surface-2 text-muted',
-  failed: 'border-danger/40 bg-danger/10 text-danger',
-  each: 'border-accent/40 bg-accent/10 text-accent',
-  done: 'border-border-strong bg-surface-2 text-muted',
+  true: 'border-success/50 bg-surface text-success',
+  ok: 'border-success/50 bg-surface text-success',
+  false: 'border-border-strong bg-surface text-muted',
+  failed: 'border-danger/50 bg-surface text-danger',
+  each: 'border-accent/50 bg-surface text-accent',
+  done: 'border-border-strong bg-surface text-muted',
 };
 
 const BRANCH_EDGE_STROKE: Record<string, string> = {
@@ -107,7 +107,7 @@ export const WorkflowNodeCard = memo(function WorkflowNodeCard({ id, data, selec
             <Handle type="source" position={Position.Bottom} id={o.id} style={{ left }} />
             {multi && (
               <span
-                className={`pointer-events-none absolute -bottom-6 z-[2] -translate-x-1/2 whitespace-nowrap rounded-full border px-2 py-0.5 text-[0.62rem] font-semibold leading-none shadow-xs ${pillTone}`}
+                className={`pointer-events-none absolute -bottom-7 z-[2] -translate-x-1/2 whitespace-nowrap rounded-full border px-2 py-0.5 text-[0.62rem] font-semibold leading-none shadow-xs ${pillTone}`}
                 style={{ left }}
               >
                 {o.label}

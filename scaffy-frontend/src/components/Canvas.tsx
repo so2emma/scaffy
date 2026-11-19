@@ -23,6 +23,7 @@ import {
   LayoutTemplate,
   ListCollapse,
   Loader2,
+  Map as MapIcon,
   Maximize2,
   PanelRight,
   Redo2,
@@ -75,7 +76,7 @@ const ToolbarButton: React.FC<{
     aria-pressed={pressed}
     aria-label={ariaLabel}
     title={title}
-    className={`flex min-h-[28px] min-w-[28px] shrink-0 items-center justify-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+    className={`flex min-h-[28px] min-w-[26px] shrink-0 items-center justify-center gap-1 rounded-md px-1.5 @[880px]:px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
       disabled
         ? 'cursor-not-allowed text-subtle opacity-45'
         : pressed
@@ -122,7 +123,7 @@ export const Canvas: React.FC<CanvasProps> = ({
   const importVersion = useDiagramStore((state) => state.importVersion);
   const layoutVersion = useDiagramStore((state) => state.layoutVersion);
   const focusRequest = useDiagramStore((state) => state.focusRequest);
-  const focusEntity = useDiagramStore((state) => state.focusEntity);
+  const focusValidationTarget = useDiagramStore((state) => state.focusValidationTarget);
 
   const edgeRoutingStyle = useDiagramStore((state) => state.edgeRoutingStyle);
   const setEdgeRoutingStyle = useDiagramStore((state) => state.setEdgeRoutingStyle);
@@ -136,6 +137,7 @@ export const Canvas: React.FC<CanvasProps> = ({
 
   const { getNodes, getNode, getZoom, fitView, setCenter } = useReactFlow();
   const [isExporting, setIsExporting] = useState(false);
+  const [showMiniMap, setShowMiniMap] = useState(true);
   const [statusMessage, setStatusMessage] = useState('');
   const toolbarRef = useRef<HTMLDivElement>(null);
   const { showToast } = useToast();
@@ -199,7 +201,7 @@ export const Canvas: React.FC<CanvasProps> = ({
   useEffect(() => {
     if (importVersion === 0 && layoutVersion === 0) return;
     const timer = setTimeout(() => {
-      fitView({ padding: 0.16, minZoom: 0.15, maxZoom: 1.05, duration: 250 });
+      fitView({ padding: 0.18, minZoom: 0.15, maxZoom: 1.05, duration: 250 });
     }, 60);
     return () => clearTimeout(timer);
   }, [importVersion, layoutVersion, fitView]);
@@ -316,24 +318,9 @@ export const Canvas: React.FC<CanvasProps> = ({
 
   const handleValidationErrorClick = useCallback(
     (targetName: string) => {
-      const state = useDiagramStore.getState();
-      const matchingNode = state.nodes.find(
-        (n) => n.data.name.toLowerCase() === targetName.toLowerCase(),
-      );
-      if (matchingNode) {
-        focusEntity(matchingNode.id, true);
-        return;
-      }
-      const matchingEdge = state.edges.find((e) => {
-        const src = state.nodes.find((n) => n.id === e.source)?.data.name ?? '';
-        const tgt = state.nodes.find((n) => n.id === e.target)?.data.name ?? '';
-        return targetName.includes(src) && targetName.includes(tgt);
-      });
-      if (matchingEdge) {
-        setSelectedEdgeId(matchingEdge.id, true);
-      }
+      focusValidationTarget(targetName);
     },
-    [focusEntity, setSelectedEdgeId],
+    [focusValidationTarget],
   );
 
   const separator = (
@@ -358,9 +345,9 @@ export const Canvas: React.FC<CanvasProps> = ({
         aria-label="Diagram canvas toolbar"
         data-testid="canvas-toolbar"
         {...({ focusgroup: 'toolbar wrap' } as Record<string, string>)}
-        className="scroll-slim flex h-11 shrink-0 flex-nowrap items-center justify-between gap-1.5 overflow-x-auto border-b border-border bg-surface px-2.5"
+        className="scroll-slim flex h-11 shrink-0 flex-nowrap items-center justify-between gap-1 overflow-x-auto border-b border-border bg-surface px-2"
       >
-        <div className="flex shrink-0 flex-nowrap items-center gap-1">
+        <div className="flex shrink-0 flex-nowrap items-center gap-0.5 @[900px]:gap-1">
           {/* History */}
           <div role="group" aria-label="History" className="flex items-center gap-0.5">
             <ToolbarButton
@@ -519,6 +506,18 @@ export const Canvas: React.FC<CanvasProps> = ({
               <ListCollapse size={14} aria-hidden="true" />
               <span className="hidden @[1180px]:inline">Compact</span>
             </ToolbarButton>
+
+            <ToolbarButton
+              onClick={() => {
+                setShowMiniMap((prev) => !prev);
+                setStatusMessage(showMiniMap ? 'Minimap hidden' : 'Minimap shown');
+              }}
+              pressed={showMiniMap}
+              ariaLabel="Toggle minimap"
+              title={showMiniMap ? 'Hide minimap' : 'Show minimap'}
+            >
+              <MapIcon size={14} aria-hidden="true" />
+            </ToolbarButton>
           </div>
 
           {separator}
@@ -624,15 +623,17 @@ export const Canvas: React.FC<CanvasProps> = ({
           <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--dot-grid)" />
           <Controls
             showInteractive={false}
-            fitViewOptions={{ padding: 0.16, minZoom: 0.15, maxZoom: 1.05 }}
+            fitViewOptions={{ padding: 0.18, minZoom: 0.15, maxZoom: 1.05 }}
           />
-          <MiniMap
-            pannable
-            zoomable
-            maskColor="color-mix(in srgb, var(--c-canvas) 60%, transparent)"
-            style={{ background: 'var(--c-surface)' }}
-            nodeColor="var(--c-primary)"
-          />
+          {showMiniMap && (
+            <MiniMap
+              pannable
+              zoomable
+              maskColor="color-mix(in srgb, var(--c-canvas) 60%, transparent)"
+              style={{ background: 'var(--c-surface)', width: 148, height: 98 }}
+              nodeColor="var(--c-primary)"
+            />
+          )}
 
           {nodes.length === 0 && (
             <div className="pointer-events-none absolute left-1/2 top-1/2 z-[5] -translate-x-1/2 -translate-y-1/2 text-center">

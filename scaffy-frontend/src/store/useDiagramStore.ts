@@ -392,6 +392,7 @@ interface DiagramState {
   setInspectorTab: (tab: InspectorTab) => void;
   toggleDetailsInspector: () => void;
   focusEntity: (nodeId: string, openInspector?: boolean) => void;
+  focusValidationTarget: (targetName: string) => void;
   setEdgeRoutingStyle: (style: EdgeRoutingStyle) => void;
   setLayoutDirection: (direction: LayoutDirection) => void;
   toggleCompactMode: () => void;
@@ -1126,6 +1127,51 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
           ...(openInspector ? { inspectorOpen: true, inspectorTab: 'entity' as InspectorTab } : {}),
         };
       }),
+
+    focusValidationTarget: (targetName) => {
+      const state = get();
+      const normalized = targetName.trim().toLowerCase();
+
+      // 1. Direct entity name match
+      const exactNode = state.nodes.find((n) => n.data.name.trim().toLowerCase() === normalized);
+      if (exactNode) {
+        state.focusEntity(exactNode.id, true);
+        return;
+      }
+
+      // 2. Unnamed entity reported as "Unknown" by backend validator
+      if (normalized === 'unknown' || normalized === '') {
+        const unnamedNode = state.nodes.find((n) => !n.data.name.trim());
+        if (unnamedNode) {
+          state.focusEntity(unnamedNode.id, true);
+          return;
+        }
+      }
+
+      // 3. Relationship index match (e.g. "Relationship #3 (User -> Order)")
+      const relIndexMatch = targetName.match(/Relationship\s*#(\d+)/i);
+      if (relIndexMatch) {
+        const edgeIdx = parseInt(relIndexMatch[1], 10) - 1;
+        const matchedEdge = state.edges[edgeIdx];
+        if (matchedEdge) {
+          state.setSelectedEdgeId(matchedEdge.id, true);
+          return;
+        }
+      }
+
+      // 4. Relationship endpoint name match
+      const matchedEdge = state.edges.find((e) => {
+        const src = state.nodes.find((n) => n.id === e.source)?.data.name ?? '';
+        const tgt = state.nodes.find((n) => n.id === e.target)?.data.name ?? '';
+        return Boolean(src && tgt && targetName.includes(src) && targetName.includes(tgt));
+      });
+      if (matchedEdge) {
+        state.setSelectedEdgeId(matchedEdge.id, true);
+        return;
+      }
+
+      state.setInspectorTab('details');
+    },
 
     setEdgeRoutingStyle: (edgeRoutingStyle) => set({ edgeRoutingStyle }),
 

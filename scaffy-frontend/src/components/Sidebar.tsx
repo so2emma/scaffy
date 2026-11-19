@@ -254,15 +254,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const handleHealthClick = () => {
     if (errorCount === 0) return;
-    const firstTarget = validationErrors[0]?.target;
-    if (firstTarget) {
-      const match = nodes.find((n) => n.data.name.toLowerCase() === firstTarget.toLowerCase());
-      if (match) {
-        focusEntity(match.id, true);
-        return;
-      }
-    }
-    useDiagramStore.getState().setInspectorTab('details');
+    const firstTarget = validationErrors[0]?.target ?? '';
+    useDiagramStore.getState().focusValidationTarget(firstTarget);
   };
 
   return (
@@ -520,7 +513,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     className={`shrink-0 ${hasErr ? 'text-danger' : 'text-accent'}`}
                     aria-hidden="true"
                   />
-                  <span className="min-w-0 flex-1 truncate font-medium">{node.data.name}</span>
+                  <span
+                    className={`min-w-0 flex-1 truncate font-medium ${
+                      node.data.name ? '' : 'italic text-subtle'
+                    }`}
+                  >
+                    {node.data.name || 'Unnamed Entity'}
+                  </span>
                   {hasErr && (
                     <AlertTriangle
                       size={12}

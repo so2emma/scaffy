@@ -19,7 +19,7 @@ export const ERDDetailsPanel: React.FC = () => {
   const validationErrors = useDiagramStore((state) => state.validationErrors);
   const selectedNodeId = useDiagramStore((state) => state.selectedNodeId);
   const focusEntity = useDiagramStore((state) => state.focusEntity);
-  const setSelectedEdgeId = useDiagramStore((state) => state.setSelectedEdgeId);
+  const focusValidationTarget = useDiagramStore((state) => state.focusValidationTarget);
 
   const [entityQuery, setEntityQuery] = useState('');
 
@@ -50,21 +50,7 @@ export const ERDDetailsPanel: React.FC = () => {
   }, [nodes, entityQuery]);
 
   const handleJumpToTarget = (targetName: string) => {
-    const matchingNode = nodes.find(
-      (n) => n.data.name.toLowerCase() === targetName.toLowerCase(),
-    );
-    if (matchingNode) {
-      focusEntity(matchingNode.id, true);
-      return;
-    }
-    const matchingEdge = edges.find((e) => {
-      const src = nodes.find((n) => n.id === e.source)?.data.name ?? '';
-      const tgt = nodes.find((n) => n.id === e.target)?.data.name ?? '';
-      return targetName.includes(src) && targetName.includes(tgt);
-    });
-    if (matchingEdge) {
-      setSelectedEdgeId(matchingEdge.id, true);
-    }
+    focusValidationTarget(targetName);
   };
 
   return (
@@ -228,8 +214,12 @@ export const ERDDetailsPanel: React.FC = () => {
                   }`}
                 >
                   <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="truncate text-sm font-semibold text-content group-hover:text-accent">
-                      {node.data.name}
+                    <span
+                      className={`truncate text-sm font-semibold group-hover:text-accent ${
+                        node.data.name ? 'text-content' : 'italic text-subtle'
+                      }`}
+                    >
+                      {node.data.name || 'Unnamed Entity'}
                     </span>
                     <div className="flex items-center gap-2 text-[11px] text-muted">
                       <span>

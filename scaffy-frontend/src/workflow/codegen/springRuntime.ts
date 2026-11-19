@@ -602,6 +602,14 @@ public final class Q {
         return found;
     }
 
+    /** Like {@link #managed}, but returns {@code null} when {@code record} is null or empty (for optional relations). */
+    public static <T> T managedOrNull(EntityManager em, Class<T> type, Object record) {
+        if (record == null || "".equals(record)) {
+            return null;
+        }
+        return managed(em, type, record);
+    }
+
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static Predicate predicate(CriteriaBuilder cb, Path<Object> path, Filter f) {
         Class<?> javaType = path.getJavaType();

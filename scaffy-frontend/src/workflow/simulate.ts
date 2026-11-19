@@ -1,4 +1,4 @@
-import type { NodeConfig, WFNode, Workflow } from './model';
+import type { NodeConfig, StateMachine, WFNode, Workflow } from './model';
 import { getNodeDef } from './nodeDefs';
 import { aggregate, compare, evalJson, evalTemplate, math, stringify, type Ctx } from './expressions';
 import { outgoing, triggerOf, type ErdEntity } from './graph';
@@ -12,6 +12,7 @@ export interface SimInput {
   db: MockDb;
   http: { status: number; body: unknown };
   clock?: () => Date;
+  sharedStateMachines?: StateMachine[];
 }
 
 export interface SimStep {
@@ -113,9 +114,21 @@ export function simulate(wf: Workflow, entities: ErdEntity[], inp: SimInput): Si
     const ent = entityOf(entity);
     for (const f of fields || []) {
       const attr = ent?.attributes.find((a) => a.name === f.name);
-      row[f.name] = coerce(ev(f.value), attr?.type, attr?.enumValues);
+      if (attr) {
+        row[f.name] = coerce(ev(f.value), attr.type, attr.enumValues);
+        continue;
+      }
+      const rel = ent?.relations?.find((r) => r.fieldName === f.name && !r.isCollection);
+      if (rel) {
+        const val = ev(f.value);
+        row[f.name] = val === '' ? null : val;
+        continue;
+      }
+      row[f.name] = ev(f.value);
     }
   };
+  const isSoftDeleted = (ent: ErdEntity | undefined, row: Row) =>
+    Boolean(ent?.softDelete && row.deletedAt != null && row.deletedAt !== '');
 
   const follow = (node: WFNode, handle: string) => {
     const e = outgoing(wf.edges, node.id, handle)[0];
@@ -173,7 +186,8 @@ export function simulate(wf: Workflow, entities: ErdEntity[], inp: SimInput): Si
         return follow(node, 'next');
       }
       case 'data.find': {
-        const rows = table(c.entity);
+        const ent = entityOf(c.entity);
+        const rows = table(c.entity).filter((r) => !isSoftDeleted(ent, r));
         let value: unknown;
         if (c.mode === 'byId') {
           const id = ev(c.id);
@@ -205,6 +219,13 @@ export function simulate(wf: Workflow, entities: ErdEntity[], inp: SimInput): Si
               ? crypto.randomUUID()
               : rows.reduce((m, r) => Math.max(m, Number(r[pkAttr.name]) || 0), 0) + 1;
         }
+        // Apply state machine initialState defaults when not explicitly set in the step
+        const allSMs = [...(inp.sharedStateMachines ?? []), ...(wf.stateMachines ?? [])];
+        for (const sm of allSMs) {
+          if (sm.entity === c.entity && sm.initialState && sm.field) {
+            row[sm.field] = sm.initialState;
+          }
+        }
         applyFields(c.entity, row, (c.fields || []).filter((f) => f.name !== pkAttr?.name));
         rows.push(row);
         record(node, `Inserted ${c.entity} #${stringify(pkAttr ? row[pkAttr.name] : '')}`, { output: out(c.output, row) });
@@ -220,11 +241,19 @@ export function simulate(wf: Workflow, entities: ErdEntity[], inp: SimInput): Si
         return follow(node, 'next');
       }
       case 'data.delete': {
+        const ent = entityOf(c.entity);
         const target = ev(c.target);
         const row = findRow(c.entity, target);
         if (!row) throw new StepError(`${c.entity} not found in the database`);
-        db[c.entity!] = table(c.entity).filter((r) => r !== row);
-        record(node, `Deleted ${c.entity}`);
+        if (ent?.softDelete) {
+          const ts = (inp.clock ? inp.clock() : new Date()).toISOString().slice(0, 19);
+          row.deletedAt = ts;
+          if (target !== row) (target as Row).deletedAt = ts;
+          record(node, `Soft-deleted ${c.entity} (deletedAt = ${ts})`);
+        } else {
+          db[c.entity!] = table(c.entity).filter((r) => r !== row);
+          record(node, `Deleted ${c.entity}`);
+        }
         return follow(node, 'next');
       }
       case 'logic.if': {
@@ -311,7 +340,9 @@ export function simulate(wf: Workflow, entities: ErdEntity[], inp: SimInput): Si
         return follow(node, 'next');
       }
       case 'state.transition': {
-        const sm = (wf.stateMachines || []).find((m) => m.id === c.stateMachineId);
+        const sm =
+          (inp.sharedStateMachines ?? []).find((m) => m.id === c.stateMachineId) ??
+          (wf.stateMachines || []).find((m) => m.id === c.stateMachineId);
         if (!sm) throw new StepError('State machine not configured');
         const target = ev(c.target);
         const row = findRow(sm.entity, target);
@@ -397,13 +428,14 @@ export function sampleRows(entity: ErdEntity, count = 3): Row[] {
 }
 
 /** Entities touched by a workflow, used to prefill the mock database. */
-export function entitiesUsed(wf: Workflow): string[] {
+export function entitiesUsed(wf: Workflow, sharedStateMachines: StateMachine[] = []): string[] {
   const names = new Set<string>();
+  const allSMs = [...sharedStateMachines, ...(wf.stateMachines ?? [])];
   for (const n of wf.nodes) {
     const def = getNodeDef(n.data.kind);
     if (def.fields.some((f) => f.type === 'entity') && n.data.config.entity) names.add(n.data.config.entity);
     if (n.data.kind === 'state.transition' && n.data.config.stateMachineId) {
-      const sm = (wf.stateMachines || []).find((m) => m.id === n.data.config.stateMachineId);
+      const sm = allSMs.find((m) => m.id === n.data.config.stateMachineId);
       if (sm?.entity) names.add(sm.entity);
     }
   }

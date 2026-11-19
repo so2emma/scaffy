@@ -18,7 +18,7 @@ import {
   Attribute,
   RelationshipConfig,
 } from '../store/useDiagramStore';
-import useWorkflowStore from '../store/useWorkflowStore';
+import useWorkflowStore, { collectStateMachines } from '../store/useWorkflowStore';
 import { entitiesUsed } from '../workflow/simulate';
 import { triggerOf } from '../workflow/graph';
 import { getNodeDef } from '../workflow/nodeDefs';
@@ -53,6 +53,7 @@ export const EntityInspectorPanel: React.FC = () => {
   const setSelectedEdgeId = useDiagramStore((state) => state.setSelectedEdgeId);
   const setInspectorTab = useDiagramStore((state) => state.setInspectorTab);
   const workflows = useWorkflowStore((state) => state.workflows);
+  const projectStateMachines = useWorkflowStore((state) => state.stateMachines);
   const setActiveWorkflow = useWorkflowStore((state) => state.setActive);
   const openNewWorkflowForEntity = useWorkflowUi((state) => state.openNewWorkflowForEntity);
   const requestWorkflowTab = useWorkflowUi((state) => state.requestWorkflowTab);
@@ -85,8 +86,9 @@ export const EntityInspectorPanel: React.FC = () => {
   const { name, tableName, attributes } = node.data;
   const entityErrors = validationErrors.filter((e) => e.target === name);
   const connectedEdges = edges.filter((e) => e.source === node.id || e.target === node.id);
+  const sharedSMs = collectStateMachines(workflows, projectStateMachines);
   const relatedWorkflows = name
-    ? workflows.filter((wf) => entitiesUsed(wf).includes(name))
+    ? workflows.filter((wf) => entitiesUsed(wf, sharedSMs).includes(name))
     : [];
 
   const handleAttrChange = (index: number, key: keyof Attribute, value: unknown) => {

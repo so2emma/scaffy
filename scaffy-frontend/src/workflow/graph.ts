@@ -1,18 +1,68 @@
 import dagre from '@dagrejs/dagre';
-import type { NodeConfig, WFEdge, WFNode, Workflow } from './model';
+import type { NodeConfig, StateMachine, WFEdge, WFNode, Workflow } from './model';
 import { getNodeDef, isTrigger, stripBraces } from './nodeDefs';
 import { isBuiltin, referencedPaths } from './expressions';
 
-/** Minimal view of an ERD entity used by workflows. */
+export interface ErdValidation {
+  required?: boolean;
+  minSize?: number | null;
+  maxSize?: number | null;
+  email?: boolean;
+}
+
+/** View of an ERD attribute used by workflows. */
 export interface ErdAttribute {
   name: string;
   type: string;
   primaryKey: boolean;
   enumValues?: string[];
+  nullable?: boolean;
+  unique?: boolean;
+  defaultValue?: string | null;
+  validation?: ErdValidation;
 }
+
+/** View of an ERD relationship from a given entity's perspective. */
+export interface ErdRelation {
+  fieldName: string;
+  targetEntity: string;
+  type: 'ONE_TO_ONE' | 'ONE_TO_MANY' | 'MANY_TO_ONE' | 'MANY_TO_MANY';
+  isCollection: boolean;
+  owner: boolean;
+  nullable: boolean;
+}
+
+/** Full ERD entity context exposed to workflows (attributes, constraints, softDelete, relationships). */
 export interface ErdEntity {
   name: string;
+  tableName?: string;
+  softDelete?: boolean;
   attributes: ErdAttribute[];
+  relations?: ErdRelation[];
+}
+
+export function assignableRelations(entity?: ErdEntity): ErdRelation[] {
+  return (entity?.relations ?? []).filter((r) => !r.isCollection && Boolean(r.fieldName));
+}
+
+export function suggestFieldType(fieldName: string): { type: string; enumValues?: string[] } {
+  const lower = fieldName.toLowerCase();
+  if (lower.includes('status') || lower.includes('state')) {
+    return { type: 'Enum', enumValues: ['PENDING', 'ACTIVE', 'COMPLETED', 'CANCELLED'] };
+  }
+  if (lower.endsWith('at') || lower.includes('timestamp')) return { type: 'LocalDateTime' };
+  if (lower.includes('date')) return { type: 'LocalDate' };
+  if (lower.includes('price') || lower.includes('amount') || lower.includes('total') || lower.includes('revenue')) {
+    return { type: 'BigDecimal' };
+  }
+  if (lower.includes('count') || lower.includes('qty') || lower.includes('quantity') || lower.includes('stock') || lower.includes('credits')) {
+    return { type: 'Integer' };
+  }
+  if (lower.endsWith('id')) return { type: 'Long' };
+  if (lower.startsWith('is') || lower.startsWith('has') || lower === 'active' || lower === 'enabled') {
+    return { type: 'Boolean' };
+  }
+  return { type: 'String' };
 }
 
 export const NODE_W = 272;
@@ -98,8 +148,13 @@ function varsProducedBy(node: WFNode): ScopeVar[] {
  * Variables available when `nodeId` runs: builtins, plus everything produced by its ancestors,
  * plus loop item variables when the node is inside a "For each" branch.
  */
-export function scopeFor(wf: Pick<Workflow, 'nodes' | 'edges'>, nodeId: string): ScopeVar[] {
+export function scopeFor(
+  wf: Pick<Workflow, 'nodes' | 'edges'>,
+  nodeId: string,
+  entities: ErdEntity[] = [],
+): ScopeVar[] {
   const byId = new Map(wf.nodes.map((n) => [n.id, n]));
+  const entityMap = new Map(entities.map((e) => [e.name, e]));
   const ancestors = new Set<string>();
   const stack = wf.edges.filter((e) => e.target === nodeId).map((e) => e.source);
   while (stack.length) {
@@ -116,13 +171,25 @@ export function scopeFor(wf: Pick<Workflow, 'nodes' | 'edges'>, nodeId: string):
     if (n.data.kind === 'control.forEach' && n.data.config.itemVar) {
       const eachTarget = outgoing(wf.edges, n.id, 'each')[0]?.target;
       if (eachTarget && (eachTarget === nodeId || reaches(wf.edges, eachTarget, nodeId))) {
-        const listRoot = stripBraces(n.data.config.list).split('.')[0];
-        const listVar = vars.get(listRoot);
+        const listPath = stripBraces(n.data.config.list).trim();
+        const segs = listPath.split('.').filter(Boolean);
+        const listVar = segs[0] ? vars.get(segs[0]) : undefined;
+        let itemEntity = listVar?.entity;
+        // Walk relationship segments like `order.items` -> targetEntity `OrderItem`
+        if (itemEntity && segs.length > 1) {
+          let curEntity: string | undefined = itemEntity;
+          for (const seg of segs.slice(1)) {
+            const ent: ErdEntity | undefined = curEntity ? entityMap.get(curEntity) : undefined;
+            const rel: ErdRelation | undefined = ent?.relations?.find((r) => r.fieldName === seg);
+            curEntity = rel?.targetEntity;
+          }
+          itemEntity = curEntity;
+        }
         vars.set(n.data.config.itemVar, {
           name: n.data.config.itemVar,
-          description: `Current item of ${stripBraces(n.data.config.list) || 'list'}`,
-          entity: listVar?.entity,
-          shape: listVar?.entity ? 'record' : 'value',
+          description: `Current item of ${listPath || 'list'}`,
+          entity: itemEntity,
+          shape: itemEntity ? 'record' : 'value',
         });
       }
     }
@@ -132,10 +199,17 @@ export function scopeFor(wf: Pick<Workflow, 'nodes' | 'edges'>, nodeId: string):
 
 // ───────────────────────── Validation ─────────────────────────
 
+export type IssueQuickFix =
+  | { kind: 'add-entity'; entityName: string }
+  | { kind: 'add-field'; entityName: string; fieldName: string; suggestedType?: string; enumValues?: string[] }
+  | { kind: 'rebind-entity'; oldEntityName: string; nodeId: string | null }
+  | { kind: 'mark-pk'; entityName: string };
+
 export interface Issue {
   nodeId: string | null;
   level: 'error' | 'warning';
   message: string;
+  fix?: IssueQuickFix;
 }
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -157,7 +231,18 @@ function templatesIn(c: NodeConfig): string[] {
   return out;
 }
 
-export function validateWorkflow(wf: Workflow, entities: ErdEntity[]): Issue[] {
+function mergeStateMachines(wf: Workflow, shared?: StateMachine[]): StateMachine[] {
+  const map = new Map<string, StateMachine>();
+  for (const sm of shared ?? []) map.set(sm.id, sm);
+  for (const sm of wf.stateMachines ?? []) map.set(sm.id, sm);
+  return Array.from(map.values());
+}
+
+export function validateWorkflow(
+  wf: Workflow,
+  entities: ErdEntity[],
+  sharedStateMachines?: StateMachine[],
+): Issue[] {
   const issues: Issue[] = [];
   const entityMap = new Map(entities.map((e) => [e.name, e]));
   const triggers = wf.nodes.filter((n) => isTrigger(n.data.kind));
@@ -167,18 +252,45 @@ export function validateWorkflow(wf: Workflow, entities: ErdEntity[]): Issue[] {
 
   const reachable = reachableIds(wf);
 
-  // Validate state machines
-  const stateMachines = wf.stateMachines || [];
-  const stateMachineMap = new Map(stateMachines.map((sm) => [sm.id, sm]));
-  for (const sm of stateMachines) {
+  // Validate workflow-owned and referenced shared state machines
+  const allSMs = mergeStateMachines(wf, sharedStateMachines);
+  const stateMachineMap = new Map(allSMs.map((sm) => [sm.id, sm]));
+  const usedSmIds = new Set<string>();
+  for (const sm of wf.stateMachines ?? []) usedSmIds.add(sm.id);
+  for (const node of wf.nodes) {
+    if (node.data.kind === 'state.transition' && node.data.config.stateMachineId) {
+      usedSmIds.add(node.data.config.stateMachineId);
+    }
+  }
+  const relevantSMs = allSMs.filter((sm) => usedSmIds.has(sm.id));
+
+  for (const sm of relevantSMs) {
     const entity = entityMap.get(sm.entity);
     if (!entity) {
-      issues.push({ nodeId: null, level: 'error', message: `State machine "${sm.name}": Entity "${sm.entity}" does not exist` });
+      issues.push({
+        nodeId: null,
+        level: 'error',
+        message: `State machine "${sm.name}": Entity "${sm.entity}" does not exist`,
+        fix: sm.entity ? { kind: 'add-entity', entityName: sm.entity } : undefined,
+      });
       continue;
     }
     const field = entity.attributes.find((a) => a.name === sm.field);
     if (!field) {
-      issues.push({ nodeId: null, level: 'error', message: `State machine "${sm.name}": Field "${sm.field}" not found on ${sm.entity}` });
+      issues.push({
+        nodeId: null,
+        level: 'error',
+        message: `State machine "${sm.name}": Field "${sm.field}" not found on ${sm.entity}`,
+        fix: sm.field
+          ? {
+              kind: 'add-field',
+              entityName: sm.entity,
+              fieldName: sm.field,
+              suggestedType: 'Enum',
+              enumValues: sm.states.length ? sm.states : ['PENDING', 'ACTIVE', 'COMPLETED'],
+            }
+          : undefined,
+      });
       continue;
     }
     if (field.type !== 'Enum') {
@@ -235,7 +347,8 @@ export function validateWorkflow(wf: Workflow, entities: ErdEntity[]): Issue[] {
   for (const node of wf.nodes) {
     const def = getNodeDef(node.data.kind);
     const c = node.data.config;
-    const add = (message: string, level: Issue['level'] = 'error') => issues.push({ nodeId: node.id, level, message });
+    const add = (message: string, level: Issue['level'] = 'error', fix?: IssueQuickFix) =>
+      issues.push({ nodeId: node.id, level, message, ...(fix ? { fix } : {}) });
 
     if (!reachable.has(node.id)) {
       add('Not connected to the trigger, so it will never run', 'warning');
@@ -261,23 +374,60 @@ export function validateWorkflow(wf: Workflow, entities: ErdEntity[]): Issue[] {
     let entity: ErdEntity | undefined;
     if (usesEntity && entityName) {
       entity = entityMap.get(entityName);
-      if (!entity) add(`Entity "${entityName}" does not exist in the ERD`);
-      else if (node.data.kind !== 'trigger.entity' && !entity.attributes.some((a) => a.primaryKey))
-        add(`${entityName} has no primary key; mark one field as PK in the ERD`);
+      if (!entity) {
+        add(`Entity "${entityName}" does not exist in the ERD`, 'error', {
+          kind: 'rebind-entity',
+          oldEntityName: entityName,
+          nodeId: node.id,
+        });
+      } else if (node.data.kind !== 'trigger.entity' && !entity.attributes.some((a) => a.primaryKey)) {
+        add(`${entityName} has no primary key; mark one field as PK in the ERD`, 'error', {
+          kind: 'mark-pk',
+          entityName,
+        });
+      }
     }
     if (entity) {
-      const known = new Set(entity.attributes.map((a) => a.name));
+      const knownAttrs = new Set(entity.attributes.map((a) => a.name));
+      const knownRels = new Set(assignableRelations(entity).map((r) => r.fieldName));
       c.filters?.forEach((f) => {
         if (!f.field) add('A filter has no field');
-        else if (!known.has(f.field)) add(`${entity!.name} has no field "${f.field}"`);
+        else if (!knownAttrs.has(f.field) && !knownRels.has(f.field)) {
+          const suggested = suggestFieldType(f.field);
+          add(`${entity!.name} has no field "${f.field}"`, 'error', {
+            kind: 'add-field',
+            entityName: entity!.name,
+            fieldName: f.field,
+            suggestedType: suggested.type,
+            enumValues: suggested.enumValues,
+          });
+        }
       });
       c.fields?.forEach((f) => {
         if (!f.name) add('A field value has no field selected');
-        else if (!known.has(f.name)) add(`${entity!.name} has no field "${f.name}"`);
-        else if (entity!.attributes.find((a) => a.name === f.name)?.primaryKey && node.data.kind === 'data.create')
+        else if (!knownAttrs.has(f.name) && !knownRels.has(f.name)) {
+          const suggested = suggestFieldType(f.name);
+          add(`${entity!.name} has no field "${f.name}"`, 'error', {
+            kind: 'add-field',
+            entityName: entity!.name,
+            fieldName: f.name,
+            suggestedType: suggested.type,
+            enumValues: suggested.enumValues,
+          });
+        } else if (entity!.attributes.find((a) => a.name === f.name)?.primaryKey && node.data.kind === 'data.create') {
           add(`"${f.name}" is the primary key and is generated automatically`, 'warning');
+        }
       });
-      if (c.sortField && !known.has(c.sortField) && c.mode !== 'byId') add(`${entity.name} has no field "${c.sortField}"`);
+      if (c.sortField && !knownAttrs.has(c.sortField) && c.mode !== 'byId') {
+        const suggested = suggestFieldType(c.sortField);
+        add(`${entity.name} has no field "${c.sortField}"`, 'error', {
+          kind: 'add-field',
+          entityName: entity.name,
+          fieldName: c.sortField,
+          suggestedType: suggested.type,
+          enumValues: suggested.enumValues,
+        });
+      }
     }
 
     // Names
@@ -299,7 +449,7 @@ export function validateWorkflow(wf: Workflow, entities: ErdEntity[]): Issue[] {
     if (node.data.kind === 'http.request' && c.url && !/^https?:\/\/|^\{\{/.test(c.url.trim())) add('URL must start with http:// or https://');
 
     // Variable references
-    const scope = new Set(scopeFor(wf, node.id).map((v) => v.name));
+    const scope = new Set(scopeFor(wf, node.id, entities).map((v) => v.name));
     const unknown = new Set<string>();
     for (const t of templatesIn(c)) {
       for (const p of referencedPaths(t)) {
@@ -315,12 +465,16 @@ export function validateWorkflow(wf: Workflow, entities: ErdEntity[]): Issue[] {
   return issues;
 }
 
-export function validateProject(workflows: Workflow[], entities: ErdEntity[]): Map<string, Issue[]> {
+export function validateProject(
+  workflows: Workflow[],
+  entities: ErdEntity[],
+  sharedStateMachines?: StateMachine[],
+): Map<string, Issue[]> {
   const result = new Map<string, Issue[]>();
   const seenPaths = new Map<string, string>();
   const names = new Map<string, string>();
   for (const wf of workflows) {
-    const issues = validateWorkflow(wf, entities);
+    const issues = validateWorkflow(wf, entities, sharedStateMachines);
     const t = triggerOf(wf);
     const key = t && (t.data.kind === 'trigger.manual' ? 'm:' + t.data.config.path : t.data.kind === 'trigger.webhook' ? 'w:' + t.data.config.path : null);
     if (t && key && wf.enabled) {
@@ -355,16 +509,64 @@ export interface WorkflowEntityUsage {
   name: string;
   exists: boolean;
   operations: ('trigger' | 'read' | 'write' | 'stateMachine')[];
+  fieldsUsed: string[];
   missingFields: string[];
   nodeIds: string[];
 }
 
+function collectNodeEntityUsage(
+  node: WFNode,
+  stateMachines: StateMachine[],
+  entityMap: Map<string, ErdEntity>,
+  touch: (
+    name: string | undefined,
+    op: WorkflowEntityUsage['operations'][number],
+    nodeId?: string,
+    fieldsToCheck?: (string | undefined)[],
+  ) => void,
+) {
+  const c = node.data.config;
+  switch (node.data.kind) {
+    case 'trigger.entity':
+      touch(c.entity, 'trigger', node.id);
+      break;
+    case 'data.find':
+      touch(c.entity, 'read', node.id, [
+        ...(c.filters?.map((f) => f.field) ?? []),
+        c.mode !== 'byId' ? c.sortField : undefined,
+      ]);
+      break;
+    case 'data.create':
+    case 'data.update':
+      touch(c.entity, 'write', node.id, c.fields?.map((f) => f.name));
+      break;
+    case 'data.delete':
+      touch(c.entity, 'write', node.id);
+      break;
+    case 'state.transition': {
+      const sm = stateMachines.find((m) => m.id === c.stateMachineId);
+      if (sm) touch(sm.entity, 'stateMachine', node.id, [sm.field]);
+      break;
+    }
+    default: {
+      // Also surface entities referenced via {{var.field}} in conditions / templates when the step isn't bound to an entity directly
+      void entityMap;
+      break;
+    }
+  }
+}
+
 /** Summarizes every ERD entity referenced by a workflow, including missing entities/fields. */
-export function analyzeWorkflowEntities(wf: Workflow, entities: ErdEntity[]): WorkflowEntityUsage[] {
+export function analyzeWorkflowEntities(
+  wf: Workflow,
+  entities: ErdEntity[],
+  sharedStateMachines?: StateMachine[],
+): WorkflowEntityUsage[] {
   const entityMap = new Map(entities.map((e) => [e.name, e]));
+  const allSMs = mergeStateMachines(wf, sharedStateMachines);
   const map = new Map<
     string,
-    { ops: Set<WorkflowEntityUsage['operations'][number]>; missingFields: Set<string>; nodeIds: Set<string> }
+    { ops: Set<WorkflowEntityUsage['operations'][number]>; fieldsUsed: Set<string>; missingFields: Set<string>; nodeIds: Set<string> }
   >();
 
   const touch = (
@@ -376,47 +578,26 @@ export function analyzeWorkflowEntities(wf: Workflow, entities: ErdEntity[]): Wo
     if (!name) return;
     let entry = map.get(name);
     if (!entry) {
-      entry = { ops: new Set(), missingFields: new Set(), nodeIds: new Set() };
+      entry = { ops: new Set(), fieldsUsed: new Set(), missingFields: new Set(), nodeIds: new Set() };
       map.set(name, entry);
     }
     entry.ops.add(op);
     if (nodeId) entry.nodeIds.add(nodeId);
     const ent = entityMap.get(name);
-    if (ent && fieldsToCheck?.length) {
-      const known = new Set(ent.attributes.map((a) => a.name));
+    if (fieldsToCheck?.length) {
+      const known = ent
+        ? new Set([...ent.attributes.map((a) => a.name), ...assignableRelations(ent).map((r) => r.fieldName)])
+        : null;
       for (const f of fieldsToCheck) {
-        if (f && !known.has(f)) entry.missingFields.add(f);
+        if (!f) continue;
+        entry.fieldsUsed.add(f);
+        if (known && !known.has(f)) entry.missingFields.add(f);
       }
     }
   };
 
   for (const node of wf.nodes) {
-    const c = node.data.config;
-    switch (node.data.kind) {
-      case 'trigger.entity':
-        touch(c.entity, 'trigger', node.id);
-        break;
-      case 'data.find':
-        touch(c.entity, 'read', node.id, [
-          ...(c.filters?.map((f) => f.field) ?? []),
-          c.mode !== 'byId' ? c.sortField : undefined,
-        ]);
-        break;
-      case 'data.create':
-      case 'data.update':
-        touch(c.entity, 'write', node.id, c.fields?.map((f) => f.name));
-        break;
-      case 'data.delete':
-        touch(c.entity, 'write', node.id);
-        break;
-      case 'state.transition': {
-        const sm = (wf.stateMachines ?? []).find((m) => m.id === c.stateMachineId);
-        if (sm) touch(sm.entity, 'stateMachine', node.id, [sm.field]);
-        break;
-      }
-      default:
-        break;
-    }
+    collectNodeEntityUsage(node, allSMs, entityMap, touch);
   }
 
   for (const sm of wf.stateMachines ?? []) {
@@ -429,6 +610,77 @@ export function analyzeWorkflowEntities(wf: Workflow, entities: ErdEntity[]): Wo
       name,
       exists: entityMap.has(name),
       operations: Array.from(info.ops),
+      fieldsUsed: Array.from(info.fieldsUsed),
+      missingFields: Array.from(info.missingFields),
+      nodeIds: Array.from(info.nodeIds),
+    }));
+}
+
+/** Summarizes ONLY the ERD entity and fields used by a single selected step. */
+export function analyzeStepEntities(
+  wf: Workflow,
+  node: WFNode,
+  entities: ErdEntity[],
+  sharedStateMachines?: StateMachine[],
+): WorkflowEntityUsage[] {
+  const entityMap = new Map(entities.map((e) => [e.name, e]));
+  const allSMs = mergeStateMachines(wf, sharedStateMachines);
+  const map = new Map<
+    string,
+    { ops: Set<WorkflowEntityUsage['operations'][number]>; fieldsUsed: Set<string>; missingFields: Set<string>; nodeIds: Set<string> }
+  >();
+
+  const touch = (
+    name: string | undefined,
+    op: WorkflowEntityUsage['operations'][number],
+    nodeId?: string,
+    fieldsToCheck?: (string | undefined)[],
+  ) => {
+    if (!name) return;
+    let entry = map.get(name);
+    if (!entry) {
+      entry = { ops: new Set(), fieldsUsed: new Set(), missingFields: new Set(), nodeIds: new Set() };
+      map.set(name, entry);
+    }
+    entry.ops.add(op);
+    if (nodeId) entry.nodeIds.add(nodeId);
+    const ent = entityMap.get(name);
+    if (fieldsToCheck?.length) {
+      const known = ent
+        ? new Set([...ent.attributes.map((a) => a.name), ...assignableRelations(ent).map((r) => r.fieldName)])
+        : null;
+      for (const f of fieldsToCheck) {
+        if (!f) continue;
+        entry.fieldsUsed.add(f);
+        if (known && !known.has(f)) entry.missingFields.add(f);
+      }
+    }
+  };
+
+  collectNodeEntityUsage(node, allSMs, entityMap, touch);
+
+  // If the step has no direct entity binding (e.g. If/else, Email, Math), inspect {{var.field}} references in scope
+  if (map.size === 0) {
+    const scope = scopeFor(wf, node.id, entities);
+    const scopeMap = new Map(scope.map((v) => [v.name, v]));
+    for (const tpl of templatesIn(node.data.config)) {
+      for (const path of referencedPaths(tpl)) {
+        const segs = path.split('.').filter(Boolean);
+        const root = segs[0] ? scopeMap.get(segs[0]) : undefined;
+        if (root?.entity) {
+          touch(root.entity, 'read', node.id, segs[1] ? [segs[1]] : []);
+        }
+      }
+    }
+  }
+
+  return Array.from(map.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, info]) => ({
+      name,
+      exists: entityMap.has(name),
+      operations: Array.from(info.ops),
+      fieldsUsed: Array.from(info.fieldsUsed),
       missingFields: Array.from(info.missingFields),
       nodeIds: Array.from(info.nodeIds),
     }));

@@ -1,4 +1,4 @@
-import type { NodeConfig, WFNode, Workflow } from '../model';
+import type { NodeConfig, StateMachine, WFNode, Workflow } from '../model';
 import { describeCron, getNodeDef, stripBraces } from '../nodeDefs';
 import { outgoing, triggerOf, validateProject, javaClassName, type ErdEntity, type Issue } from '../graph';
 import { RUNTIME_FILES } from './springRuntime';
@@ -6,6 +6,7 @@ import { RUNTIME_FILES } from './springRuntime';
 export interface GenOptions {
   basePackage: string;
   features?: Record<string, boolean>;
+  sharedStateMachines?: StateMachine[];
 }
 
 export interface GeneratedFileMeta {
@@ -116,6 +117,7 @@ function renderNodeBody(
   imp: Imports,
   call: (node: WFNode, handle: string, indent?: string) => string,
   flags: { usesHttp: boolean; usesMail: boolean; usesStateMachines: boolean },
+  allStateMachines: StateMachine[] = [],
 ): string {
   const c: NodeConfig = node.data.config;
   const ent = c.entity ? entityMap.get(c.entity) : undefined;
@@ -127,12 +129,20 @@ function renderNodeBody(
       .filter((f) => f.name && !(node.data.kind === 'data.create' && pk && f.name === pk.name && pk.type !== 'String'))
       .map((f) => {
         const attr = ent?.attributes.find((a) => a.name === f.name);
-        if (!attr) return `${I}// Field "${comment(f.name)}" not found on ${comment(c.entity || 'entity')}\n`;
-        const t = javaType(ent!.name, attr);
-        if (attr.type === 'Enum') importEntity(t);
-        if (JDK_TYPES[t]) imp.add(JDK_TYPES[t]);
-        imp.add(`${pkg}.workflow.runtime.Conv`);
-        return `${I}${v}.set${cap(f.name)}(Conv.to(${eval_(f.value)}, ${t}.class));\n`;
+        if (attr) {
+          const t = javaType(ent!.name, attr);
+          if (attr.type === 'Enum') importEntity(t);
+          if (JDK_TYPES[t]) imp.add(JDK_TYPES[t]);
+          imp.add(`${pkg}.workflow.runtime.Conv`);
+          return `${I}${v}.set${cap(f.name)}(Conv.to(${eval_(f.value)}, ${t}.class));\n`;
+        }
+        const rel = ent?.relations?.find((r) => r.fieldName === f.name && !r.isCollection);
+        if (rel) {
+          importEntity(rel.targetEntity);
+          imp.add(`${pkg}.workflow.runtime.Q`);
+          return `${I}${v}.set${cap(f.name)}(Q.managedOrNull(em, ${rel.targetEntity}.class, ${eval_(f.value)}));\n`;
+        }
+        return `${I}// Field "${comment(f.name)}" not found on ${comment(c.entity || 'entity')}\n`;
       })
       .join('');
 
@@ -237,7 +247,9 @@ function renderNodeBody(
       return `${I}mailer.send(Expr.str(${eval_(c.to)}), Expr.str(${eval_(c.subject)}), Expr.str(${eval_(c.body)}));\n` + call(node, 'next');
     case 'state.transition': {
       flags.usesStateMachines = true;
-      const sm = (wf.stateMachines || []).find((m) => m.id === c.stateMachineId);
+      const sm =
+        allStateMachines.find((m) => m.id === c.stateMachineId) ??
+        (wf.stateMachines || []).find((m) => m.id === c.stateMachineId);
       if (!sm) {
         imp.add(`${pkg}.workflow.runtime.WorkflowFailedException`);
         return `${I}throw new WorkflowFailedException("State machine not configured");\n`;
@@ -292,7 +304,7 @@ function buildStepOrder(wf: Workflow): string[] {
   return order;
 }
 
-function genWorkflow(wf: Workflow, entities: ErdEntity[], pkg: string): WfGen {
+function genWorkflow(wf: Workflow, entities: ErdEntity[], pkg: string, allStateMachines: StateMachine[] = []): WfGen {
   const className = javaClassName(wf.name);
   const trigger = triggerOf(wf)!;
   const entityMap = new Map(entities.map((e) => [e.name, e]));
@@ -323,7 +335,7 @@ function genWorkflow(wf: Workflow, entities: ErdEntity[], pkg: string): WfGen {
   for (const id of order) {
     const node = byId.get(id)!;
     const def = getNodeDef(node.data.kind);
-    const body = renderNodeBody(wf, node, entityMap, pkg, imp, call, flags);
+    const body = renderNodeBody(wf, node, entityMap, pkg, imp, call, flags, allStateMachines);
     const mName = methodName(id);
     const methodCode = `    /** ${comment(def.label)}: ${comment(node.data.title)} */\n    private void ${mName}(Map<String, Object> ctx) {\n${body || '        // nothing to do\n'}    }`;
     methodEntries.push({ nodeId: id, methodName: mName, code: methodCode });
@@ -408,6 +420,7 @@ export function generateStepSnippet(
   nodeId: string,
   entities: ErdEntity[],
   basePackage: string,
+  sharedStateMachines: StateMachine[] = [],
 ): StepSnippet | null {
   const node = wf.nodes.find((n) => n.id === nodeId);
   if (!node) return null;
@@ -428,13 +441,14 @@ export function generateStepSnippet(
   const imp = new Imports();
   const flags = { usesHttp: false, usesMail: false, usesStateMachines: false };
   const def = getNodeDef(node.data.kind);
-  const body = renderNodeBody(wf, node, entityMap, basePackage, imp, call, flags);
+  const allSMs = [...sharedStateMachines, ...(wf.stateMachines ?? [])];
+  const body = renderNodeBody(wf, node, entityMap, basePackage, imp, call, flags, allSMs);
   const mName = idx >= 0 ? `step${idx}` : 'stepUnconnected';
   const snippetCode = `/** ${comment(def.label)}: ${comment(node.data.title)} */\nprivate void ${mName}(Map<String, Object> ctx) {\n${body.replace(/^    /gm, '') || '    // nothing to do\n'}}`;
 
   let lineRange: { startLine: number; endLine: number } | undefined;
   if (idx >= 0 && triggerOf(wf)) {
-    const full = generateWorkflowsSpring([wf], entities, { basePackage });
+    const full = generateWorkflowsSpring([wf], entities, { basePackage, sharedStateMachines });
     const loc = full.nodeLocations[nodeId];
     if (loc) lineRange = { startLine: loc.startLine, endLine: loc.endLine };
   }
@@ -694,8 +708,9 @@ export function generateWorkflowsSpring(workflows: Workflow[], entities: ErdEnti
   const skipped: GeneratedWorkflows['skipped'] = [];
   const endpoints: GeneratedEndpoint[] = [];
   const backgroundJobsEnabled = opts.features?.backgroundJobs ?? false;
+  const sharedSMs = opts.sharedStateMachines ?? [];
 
-  const issues = validateProject(workflows, entities);
+  const issues = validateProject(workflows, entities, sharedSMs);
   const ok: Workflow[] = [];
   for (const wf of workflows) {
     if (!wf.enabled) {
@@ -708,7 +723,7 @@ export function generateWorkflowsSpring(workflows: Workflow[], entities: ErdEnti
   }
   if (!ok.length) return { files, fileMeta, nodeLocations, skipped, endpoints, workflowCount: 0 };
 
-  const gens = ok.map((wf) => genWorkflow(wf, entities, pkg));
+  const gens = ok.map((wf) => genWorkflow(wf, entities, pkg, sharedSMs));
   const props: string[] = [];
   const propsWorkflowIds: string[] = [];
   for (const g of gens) {

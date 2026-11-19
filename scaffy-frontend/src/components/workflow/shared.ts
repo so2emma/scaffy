@@ -22,6 +22,7 @@ import {
 import { create } from 'zustand';
 import { useDiagramStore } from '../../store/useDiagramStore';
 import type { ErdEntity } from '../../workflow/graph';
+import { erdEntitiesFromGraph } from '../../workflow/codegen/download';
 import type { NodeKind } from '../../workflow/model';
 import type { AddStepTarget } from '../../store/useWorkflowStore';
 
@@ -45,22 +46,11 @@ export const ICONS: Record<string, LucideIcon> = {
   Mail,
 };
 
-/** ERD entities in the shape the workflow engine needs. Re-computed only when the ERD changes. */
+/** ERD entities (including relationships, soft-delete, and constraints) in the shape workflows need. */
 export function useErdEntities(): ErdEntity[] {
   const nodes = useDiagramStore((s) => s.nodes);
-  return useMemo(
-    () =>
-      nodes.map((n) => ({
-        name: n.data.name,
-        attributes: n.data.attributes.map((a) => ({
-          name: a.name,
-          type: a.type,
-          primaryKey: a.primaryKey,
-          enumValues: a.enumValues,
-        })),
-      })),
-    [nodes],
-  );
+  const edges = useDiagramStore((s) => s.edges);
+  return useMemo(() => erdEntitiesFromGraph(nodes, edges), [nodes, edges]);
 }
 
 /** Where the right-hand panel is and what it shows. */

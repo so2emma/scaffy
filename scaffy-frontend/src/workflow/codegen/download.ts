@@ -1,33 +1,114 @@
-import type { EntityNode } from '../../store/useDiagramStore';
+import type { Edge } from '@xyflow/react';
+import type { EntityNode, RelationshipConfig } from '../../store/useDiagramStore';
 import { useDiagramStore } from '../../store/useDiagramStore';
-import useWorkflowStore from '../../store/useWorkflowStore';
-import type { ErdEntity } from '../graph';
+import useWorkflowStore, { collectStateMachines } from '../../store/useWorkflowStore';
+import type { ErdEntity, ErdRelation } from '../graph';
 import { generateWorkflowsSpring, type GeneratedWorkflows } from './springBoot';
 import { downloadBlob, mergeIntoProjectZip, projectFolder } from './package';
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
 
-export function erdEntitiesFromNodes(nodes: EntityNode[]): ErdEntity[] {
+/**
+ * Converts ERD React Flow nodes and relationship edges into full workflow-ready ErdEntity context,
+ * mirroring SpringBootCodeGenerator.prepareEntityModel() relationship perspectives.
+ */
+export function erdEntitiesFromGraph(nodes: EntityNode[], edges: Edge[] = []): ErdEntity[] {
+  const byNodeId = new Map(nodes.map((n) => [n.id, n]));
+  const relMap = new Map<string, ErdRelation[]>();
+  const pushRel = (entityName: string, rel: ErdRelation) => {
+    if (!rel.fieldName.trim()) return;
+    const list = relMap.get(entityName) ?? [];
+    if (!list.some((r) => r.fieldName === rel.fieldName)) {
+      list.push(rel);
+      relMap.set(entityName, list);
+    }
+  };
+
+  for (const edge of edges) {
+    const src = byNodeId.get(edge.source);
+    const tgt = byNodeId.get(edge.target);
+    if (!src || !tgt) continue;
+    const cfg = (edge.data ?? {}) as Partial<RelationshipConfig>;
+    const rawType = cfg.type ?? 'ONE_TO_MANY';
+    const fromField = (cfg.fromField ?? '').trim();
+    const toField = (cfg.toField ?? '').trim();
+    const fromNullable = cfg.fromNullable !== false;
+    const toNullable = cfg.toNullable !== false;
+
+    if (fromField) {
+      const isCollection = rawType === 'ONE_TO_MANY' || rawType === 'MANY_TO_MANY';
+      const owner = rawType !== 'ONE_TO_MANY';
+      pushRel(src.data.name, {
+        fieldName: fromField,
+        targetEntity: tgt.data.name,
+        type: rawType,
+        isCollection,
+        owner,
+        nullable: fromNullable,
+      });
+    }
+
+    if (toField) {
+      let invType: ErdRelation['type'] = rawType;
+      let invOwner = false;
+      if (rawType === 'MANY_TO_ONE') {
+        invType = 'ONE_TO_MANY';
+        invOwner = false;
+      } else if (rawType === 'ONE_TO_MANY') {
+        invType = 'MANY_TO_ONE';
+        invOwner = true;
+      } else {
+        invOwner = false;
+      }
+      const isCollection = invType === 'ONE_TO_MANY' || invType === 'MANY_TO_MANY';
+      pushRel(tgt.data.name, {
+        fieldName: toField,
+        targetEntity: src.data.name,
+        type: invType,
+        isCollection,
+        owner: invOwner,
+        nullable: toNullable,
+      });
+    }
+  }
+
   return nodes.map((n) => ({
     name: n.data.name,
+    tableName: n.data.tableName || undefined,
+    softDelete: Boolean(n.data.softDelete),
     attributes: n.data.attributes.map((a) => ({
       name: a.name,
       type: a.type,
       primaryKey: a.primaryKey,
       enumValues: a.enumValues,
+      nullable: a.nullable,
+      unique: a.unique,
+      defaultValue: a.defaultValue,
+      validation: a.validation,
     })),
+    relations: relMap.get(n.data.name) ?? [],
   }));
 }
 
+export function erdEntitiesFromNodes(nodes: EntityNode[], edges: Edge[] = []): ErdEntity[] {
+  return erdEntitiesFromGraph(nodes, edges);
+}
+
 export function erdEntitiesFromStore(): ErdEntity[] {
-  return erdEntitiesFromNodes(useDiagramStore.getState().nodes);
+  const { nodes, edges } = useDiagramStore.getState();
+  return erdEntitiesFromGraph(nodes, edges);
 }
 
 export function generateAllWorkflows(): GeneratedWorkflows | null {
   const { targetFramework, basePackage, enabledFeatures } = useDiagramStore.getState();
-  const { workflows } = useWorkflowStore.getState();
+  const { workflows, stateMachines } = useWorkflowStore.getState();
   if (targetFramework !== 'SPRING_BOOT' || workflows.length === 0) return null;
-  return generateWorkflowsSpring(workflows, erdEntitiesFromStore(), { basePackage, features: enabledFeatures });
+  const shared = collectStateMachines(workflows, stateMachines);
+  return generateWorkflowsSpring(workflows, erdEntitiesFromStore(), {
+    basePackage,
+    features: enabledFeatures,
+    sharedStateMachines: shared,
+  });
 }
 
 export interface DownloadOutcome {

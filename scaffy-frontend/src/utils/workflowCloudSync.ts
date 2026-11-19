@@ -1,22 +1,48 @@
-import useWorkflowStore from '../store/useWorkflowStore';
-import type { Workflow } from '../workflow/model';
+import useWorkflowStore, { collectStateMachines } from '../store/useWorkflowStore';
+import type { StateMachine, Workflow } from '../workflow/model';
 
 /**
  * Serialize workflows from the store for cloud upload.
  * Strips volatile UI state: selected on nodes/edges, history, highlight.
+ * Preserves project-level shared state machines by attaching any referenced/shared machines so cloud payloads stay self-contained.
  */
 export function serializeWorkflowsForCloud(): string | null {
-  const { workflows } = useWorkflowStore.getState();
+  const { workflows, stateMachines } = useWorkflowStore.getState();
   if (!workflows || workflows.length === 0) {
     return null;
   }
 
+  const allSMs = collectStateMachines(workflows, stateMachines);
+
   // Strip volatile state: selected from nodes/edges, don't include history/highlight
-  const cleaned = workflows.map((wf) => ({
-    ...wf,
-    nodes: wf.nodes.map(({ selected: _s, ...node }) => node),
-    edges: wf.edges.map(({ selected: _s, ...edge }) => edge),
-  }));
+  const cleaned = workflows.map((wf, idx) => {
+    const ownedMap = new Map<string, StateMachine>();
+    for (const sm of wf.stateMachines ?? []) ownedMap.set(sm.id, sm);
+    // Attach any shared state machine referenced by this workflow (and unreferenced project machines on first workflow)
+    for (const n of wf.nodes) {
+      if (n.data.kind === 'state.transition' && n.data.config.stateMachineId) {
+        const found = allSMs.find((m) => m.id === n.data.config.stateMachineId);
+        if (found) ownedMap.set(found.id, found);
+      }
+    }
+    if (idx === 0) {
+      for (const sm of allSMs) ownedMap.set(sm.id, sm);
+    }
+    return {
+      ...wf,
+      stateMachines: Array.from(ownedMap.values()),
+      nodes: wf.nodes.map((node) => {
+        const copy = { ...node };
+        delete copy.selected;
+        return copy;
+      }),
+      edges: wf.edges.map((edge) => {
+        const copy = { ...edge };
+        delete copy.selected;
+        return copy;
+      }),
+    };
+  });
 
   return JSON.stringify(cleaned);
 }
@@ -27,23 +53,19 @@ export function serializeWorkflowsForCloud(): string | null {
  */
 export function hydrateWorkflowsFromCloud(workflowsJson: string | null | undefined): void {
   if (!workflowsJson) {
-    // No workflows in cloud, clear local state (or keep existing if we want offline-first)
-    // For now, clear to match cloud state
-    useWorkflowStore.setState({ workflows: [], activeId: null });
+    useWorkflowStore.setState({ workflows: [], stateMachines: [], activeId: null });
     return;
   }
 
   try {
     const parsed = JSON.parse(workflowsJson);
-    
-    // Validate it's an array
+
     if (!Array.isArray(parsed)) {
       console.warn('Cloud workflows data is not an array, ignoring');
-      useWorkflowStore.setState({ workflows: [], activeId: null });
+      useWorkflowStore.setState({ workflows: [], stateMachines: [], activeId: null });
       return;
     }
 
-    // Validate basic workflow structure
     const workflows = parsed.filter((wf: unknown): wf is Workflow => {
       return (
         typeof wf === 'object' &&
@@ -57,12 +79,11 @@ export function hydrateWorkflowsFromCloud(workflowsJson: string | null | undefin
       );
     });
 
-    // Set workflows and pick a sensible activeId
+    const stateMachines = collectStateMachines(workflows, []);
     const activeId = workflows.length > 0 ? workflows[0].id : null;
-    useWorkflowStore.setState({ workflows, activeId, highlight: null });
+    useWorkflowStore.setState({ workflows, stateMachines, activeId, highlight: null });
   } catch (err) {
     console.error('Failed to parse cloud workflows JSON:', err);
-    // On parse error, don't destroy local state - just log
-    useWorkflowStore.setState({ workflows: [], activeId: null });
+    useWorkflowStore.setState({ workflows: [], stateMachines: [], activeId: null });
   }
 }

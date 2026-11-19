@@ -19,6 +19,9 @@ import {
   layoutDiagramGraph,
   normalizeHandleId,
 } from '../utils/diagramLayout';
+import useWorkflowStore from './useWorkflowStore';
+import { useToastStore } from '../hooks/useToast';
+import { erdEntitiesFromGraph } from '../workflow/codegen/download';
 
 export interface ValidationError {
   type: string;
@@ -116,6 +119,11 @@ export const createAttrId = (): string => {
 const EDIT_COALESCE_WINDOW_MS = 1200;
 let lastEditKey: string | null = null;
 let lastEditTimestamp = 0;
+
+// Track live ERD -> Workflow rename sync across keystrokes (survives clearing the input before typing)
+const syncedEntityNameByNode = new Map<string, string>();
+const syncedAttrNameByKey = new Map<string, string>();
+let pendingSyncSummary: { label: string; count: number } | null = null;
 
 const resetEditCoalescing = () => {
   lastEditKey = null;
@@ -366,6 +374,8 @@ interface DiagramState {
   removeEntity: (nodeId: string) => void;
 
   addAttribute: (nodeId: string) => void;
+  addFieldToEntity: (entityName: string, attr: Partial<Attribute> & { name: string }) => boolean;
+  markPrimaryKeyOnEntity: (entityName: string) => boolean;
   updateAttribute: (nodeId: string, attrIndex: number, updated: Partial<Attribute>) => void;
   updateAttributeValidation: (
     nodeId: string,
@@ -496,6 +506,13 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
 
     commitEditSession: () => {
       resetEditCoalescing();
+      if (pendingSyncSummary && pendingSyncSummary.count > 0) {
+        const { label, count } = pendingSyncSummary;
+        pendingSyncSummary = null;
+        useToastStore
+          .getState()
+          .showToast(`Synced ${count} workflow reference${count === 1 ? '' : 's'} to ${label}`, 'info');
+      }
     },
 
     undo: () => {
@@ -746,12 +763,28 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
     },
 
     updateEntityName: (nodeId, name) => {
+      const prevNode = get().nodes.find((n) => n.id === nodeId);
+      const prevNonEmpty = syncedEntityNameByNode.get(nodeId) ?? prevNode?.data.name?.trim() ?? '';
+      if (prevNonEmpty && !syncedEntityNameByNode.has(nodeId)) {
+        syncedEntityNameByNode.set(nodeId, prevNonEmpty);
+      }
       takeCoalescedSnapshot(`entityName:${nodeId}`);
       set((state) => ({
         nodes: state.nodes.map((node) =>
           node.id === nodeId ? { ...node, data: { ...node.data, name } } : node,
         ),
       }));
+      const nextTrimmed = name.trim();
+      if (nextTrimmed && prevNonEmpty && prevNonEmpty !== nextTrimmed) {
+        const updated = useWorkflowStore.getState().syncEntityRename(prevNonEmpty, nextTrimmed);
+        syncedEntityNameByNode.set(nodeId, nextTrimmed);
+        if (updated > 0) {
+          pendingSyncSummary = {
+            label: nextTrimmed,
+            count: (pendingSyncSummary?.label === nextTrimmed ? pendingSyncSummary.count : 0) + updated,
+          };
+        }
+      }
     },
 
     updateEntityTableName: (nodeId, tableName) => {
@@ -824,7 +857,86 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
       }));
     },
 
+    addFieldToEntity: (entityName, attr) => {
+      const target = get().nodes.find((n) => n.data.name === entityName);
+      if (!target) return false;
+      if (target.data.attributes.some((a) => a.name === attr.name)) return false;
+      get().takeSnapshot();
+      const newAttr: Attribute = {
+        id: createAttrId(),
+        name: attr.name,
+        type: attr.type ?? 'String',
+        enumValues: attr.type === 'Enum' ? attr.enumValues ?? ['PENDING', 'ACTIVE', 'COMPLETED'] : attr.enumValues,
+        primaryKey: Boolean(attr.primaryKey),
+        nullable: attr.primaryKey ? false : attr.nullable ?? true,
+        unique: Boolean(attr.unique),
+        defaultValue: attr.defaultValue ?? null,
+        validation: attr.validation,
+      };
+      set((state) => ({
+        nodes: state.nodes.map((n) =>
+          n.id === target.id
+            ? { ...n, data: { ...n.data, attributes: [...n.data.attributes, newAttr] } }
+            : n,
+        ),
+      }));
+      return true;
+    },
+
+    markPrimaryKeyOnEntity: (entityName) => {
+      const target = get().nodes.find((n) => n.data.name === entityName);
+      if (!target) return false;
+      get().takeSnapshot();
+      set((state) => ({
+        nodes: state.nodes.map((n) => {
+          if (n.id !== target.id) return n;
+          if (n.data.attributes.length === 0) {
+            return {
+              ...n,
+              data: {
+                ...n.data,
+                attributes: [
+                  {
+                    id: createAttrId(),
+                    name: 'id',
+                    type: 'Long',
+                    primaryKey: true,
+                    nullable: false,
+                    unique: true,
+                    defaultValue: null,
+                  },
+                ],
+              },
+            };
+          }
+          const idIdx = n.data.attributes.findIndex((a) => a.name.toLowerCase() === 'id');
+          const pkIdx = idIdx >= 0 ? idIdx : 0;
+          return {
+            ...n,
+            data: {
+              ...n.data,
+              attributes: n.data.attributes.map((a, idx) =>
+                idx === pkIdx ? { ...a, primaryKey: true, nullable: false } : a,
+              ),
+            },
+          };
+        }),
+      }));
+      return true;
+    },
+
     updateAttribute: (nodeId, attrIndex, updated) => {
+      const prevState = get();
+      const prevNode = prevState.nodes.find((n) => n.id === nodeId);
+      const prevAttr = prevNode?.data.attributes[attrIndex];
+      const attrSyncKey = prevAttr ? `${nodeId}:${prevAttr.id ?? attrIndex}` : null;
+      const prevAttrName = attrSyncKey
+        ? syncedAttrNameByKey.get(attrSyncKey) ?? prevAttr?.name?.trim() ?? ''
+        : '';
+      if (attrSyncKey && prevAttrName && !syncedAttrNameByKey.has(attrSyncKey)) {
+        syncedAttrNameByKey.set(attrSyncKey, prevAttrName);
+      }
+
       const isTextEdit =
         'name' in updated || 'enumValues' in updated || 'defaultValue' in updated;
       if (isTextEdit) {
@@ -852,6 +964,25 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
           return node;
         }),
       }));
+
+      if (attrSyncKey && typeof updated.name === 'string' && prevNode?.data.name) {
+        const nextField = updated.name.trim();
+        if (nextField && prevAttrName && prevAttrName !== nextField) {
+          const curState = get();
+          const erdEntities = erdEntitiesFromGraph(curState.nodes, curState.edges);
+          const count = useWorkflowStore
+            .getState()
+            .syncAttributeRename(prevNode.data.name, prevAttrName, nextField, erdEntities);
+          syncedAttrNameByKey.set(attrSyncKey, nextField);
+          if (count > 0) {
+            const label = `${prevNode.data.name}.${nextField}`;
+            pendingSyncSummary = {
+              label,
+              count: (pendingSyncSummary?.label === label ? pendingSyncSummary.count : 0) + count,
+            };
+          }
+        }
+      }
     },
 
     updateAttributeValidation: (nodeId, attrIndex, validation) => {

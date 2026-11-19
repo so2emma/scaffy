@@ -4,7 +4,7 @@ import type { Workflow } from '../../workflow/model';
 import { triggerOf, type ErdEntity, type Issue } from '../../workflow/graph';
 import { entitiesUsed, sampleRows, simulate, type MockDb, type SimResult } from '../../workflow/simulate';
 import { referencedPaths, stringify } from '../../workflow/expressions';
-import useWorkflowStore from '../../store/useWorkflowStore';
+import useWorkflowStore, { collectStateMachines } from '../../store/useWorkflowStore';
 
 /** Build a sample request body from the {{input.x}} paths the workflow references. */
 function sampleInput(wf: Workflow): Record<string, unknown> {
@@ -80,6 +80,12 @@ export const TestPanel: React.FC<{ wf: Workflow; entities: ErdEntity[]; issues: 
   onSelect,
 }) => {
   const setHighlight = useWorkflowStore((s) => s.setHighlight);
+  const workflows = useWorkflowStore((s) => s.workflows);
+  const projectStateMachines = useWorkflowStore((s) => s.stateMachines);
+  const sharedStateMachines = useMemo(
+    () => collectStateMachines(workflows, projectStateMachines),
+    [workflows, projectStateMachines],
+  );
   const trigger = triggerOf(wf);
   const [form, setForm] = useState(() => defaults(wf, entities));
   const [result, setResult] = useState<SimResult | null>(null);
@@ -118,6 +124,7 @@ export const TestPanel: React.FC<{ wf: Workflow; entities: ErdEntity[]; issues: 
         record: trigger?.data.kind === 'trigger.entity' ? (parse('Record', form.record) as Record<string, unknown>) : null,
         db,
         http: { status: Number(form.httpStatus) || 0, body: parse('HTTP response body', form.httpBody) },
+        sharedStateMachines,
       });
       // Failed runs roll back, like the generated @Transactional code.
       if (r.status === 'error') r.db = db;

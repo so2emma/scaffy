@@ -29,6 +29,7 @@ import { generateWorkflowsSpring } from '../../workflow/codegen/springBoot';
 import { downloadProject } from '../../workflow/codegen/download';
 import { downloadBlob, projectFolder, workflowOnlyZip } from '../../workflow/codegen/package';
 import { useDiagramStore } from '../../store/useDiagramStore';
+import useWorkflowStore, { collectStateMachines } from '../../store/useWorkflowStore';
 import { useToast } from '../../hooks/useToast';
 import { CodeHighlight } from './CodeHighlight';
 
@@ -133,13 +134,20 @@ export const CodePanel: React.FC<{
     path: string;
   } | null>(null);
 
+  const projectStateMachines = useWorkflowStore((s) => s.stateMachines);
+  const sharedStateMachines = useMemo(
+    () => collectStateMachines(workflows, projectStateMachines),
+    [workflows, projectStateMachines],
+  );
+
   const gen = useMemo(
     () =>
       generateWorkflowsSpring(workflows, entities, {
         basePackage,
         features: enabledFeatures,
+        sharedStateMachines,
       }),
-    [workflows, entities, basePackage, enabledFeatures],
+    [workflows, entities, basePackage, enabledFeatures, sharedStateMachines],
   );
 
   const targetFolder = `${projectFolder(projectName)}/src/main/java/${basePackage.replace(/\./g, '/')}/workflow/`;

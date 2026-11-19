@@ -75,7 +75,17 @@ function ScaffyAppContent() {
   useEffect(() => {
     useAuthStore.getState().checkAuth();
     // Workflows are saved in localStorage; load them after mount to avoid SSR hydration mismatches.
-    useWorkflowStore.persist.rehydrate();
+    const maybePromise = useWorkflowStore.persist.rehydrate();
+    const pruneIfEmpty = () => {
+      if (useDiagramStore.getState().nodes.length === 0) {
+        useWorkflowStore.getState().pruneOrphanedOnEmptyErd();
+      }
+    };
+    if (maybePromise && typeof (maybePromise as Promise<void>).then === 'function') {
+      (maybePromise as Promise<void>).then(pruneIfEmpty);
+    } else {
+      pruneIfEmpty();
+    }
   }, []);
 
   // Honor cross-tab navigation requests (e.g. "New workflow for <Entity>" or "Inspect in ERD")

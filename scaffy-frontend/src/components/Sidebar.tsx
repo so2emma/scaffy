@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useDiagramStore } from '../store/useDiagramStore';
 import { useAuthStore } from '../store/useAuthStore';
-import useWorkflowStore from '../store/useWorkflowStore';
+import useWorkflowStore, { collectStateMachines } from '../store/useWorkflowStore';
 import { FRAMEWORK_FEATURES } from '../constants/frameworkFeatures';
 import { AVAILABLE_FRAMEWORKS, FrameworkSelectorModal } from './FrameworkSelectorModal';
 import { useToast } from '../hooks/useToast';
@@ -58,6 +58,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   // Subscribe to workflow changes for cloud auto-save & synced workflow runtime summary
   const workflows = useWorkflowStore((state) => state.workflows);
+  const projectStateMachines = useWorkflowStore((state) => state.stateMachines);
   const openNewWorkflowForEntity = useWorkflowUi((state) => state.openNewWorkflowForEntity);
   const requestWorkflowTab = useWorkflowUi((state) => state.requestWorkflowTab);
   const setWorkflowPanel = useWorkflowUi((state) => state.setPanel);
@@ -69,13 +70,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   );
   const stateMachineSummary = useMemo(() => {
     const names = new Set<string>();
-    for (const w of workflows) {
-      for (const sm of w.stateMachines ?? []) {
-        names.add(sm.entity && sm.field ? `${sm.entity}.${sm.field}` : sm.name);
-      }
+    for (const sm of collectStateMachines(workflows, projectStateMachines)) {
+      names.add(sm.entity && sm.field ? `${sm.entity}.${sm.field}` : sm.name);
     }
     return Array.from(names);
-  }, [workflows]);
+  }, [workflows, projectStateMachines]);
 
   // Keep enabledFeatures.backgroundJobs synced with workflow-level background job settings
   useEffect(() => {

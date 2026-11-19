@@ -1,9 +1,23 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { applyEdgeChanges, applyNodeChanges, type Connection, type EdgeChange, type NodeChange } from '@xyflow/react';
-import { newId, type NodeConfig, type NodeKind, type WFEdge, type WFNode, type Workflow } from '../workflow/model';
+import {
+  newId,
+  type NodeConfig,
+  type NodeKind,
+  type StateMachine,
+  type WFEdge,
+  type WFNode,
+  type Workflow,
+} from '../workflow/model';
 import { getNodeDef, isTrigger } from '../workflow/nodeDefs';
-import { layoutNodes, NODE_H, outgoing, reaches } from '../workflow/graph';
+import { layoutNodes, NODE_H, outgoing, reaches, type ErdEntity } from '../workflow/graph';
+import {
+  renameAttributeInStateMachines,
+  renameAttributeInWorkflow,
+  renameEntityInStateMachines,
+  renameEntityInWorkflow,
+} from '../workflow/schemaSync';
 
 type Snapshot = { nodes: WFNode[]; edges: WFEdge[] };
 type History = { past: Snapshot[]; future: Snapshot[]; lastKey?: string; lastAt?: number };
@@ -23,8 +37,22 @@ export interface AddStepTarget {
   position?: { x: number; y: number };
 }
 
+/** Merges project-level reusable state machines with any workflow-embedded ones (deduped by id). */
+export function collectStateMachines(workflows: Workflow[], projectStateMachines: StateMachine[] = []): StateMachine[] {
+  const map = new Map<string, StateMachine>();
+  for (const sm of projectStateMachines) map.set(sm.id, sm);
+  for (const wf of workflows) {
+    for (const sm of wf.stateMachines ?? []) {
+      if (!map.has(sm.id)) map.set(sm.id, sm);
+    }
+  }
+  return Array.from(map.values());
+}
+
 interface WorkflowState {
   workflows: Workflow[];
+  /** First-class project-level reusable entity state machines (accessible by any workflow). */
+  stateMachines: StateMachine[];
   activeId: string | null;
   autoLayout: boolean;
   history: Record<string, History>;
@@ -39,11 +67,17 @@ interface WorkflowState {
   duplicateWorkflow: (id: string) => string | null;
   deleteWorkflow: (id: string) => void;
 
-  // State machine management
-  addStateMachine: (workflowId: string, sm: Omit<import('../workflow/model').StateMachine, 'id'>) => string;
-  updateStateMachine: (workflowId: string, smId: string, patch: Partial<import('../workflow/model').StateMachine>) => void;
-  deleteStateMachine: (workflowId: string, smId: string) => void;
+  // State machine management (first-class project-level & workflow-synced)
+  addStateMachine: (workflowId: string | null, sm: Omit<StateMachine, 'id'> & { id?: string }) => string;
+  updateStateMachine: (workflowId: string | null, smId: string, patch: Partial<StateMachine>) => void;
+  deleteStateMachine: (workflowId: string | null, smId: string) => void;
   setBackgroundJob: (workflowId: string, config: { enabled: boolean; maxRetries?: number }) => void;
+
+  // Live ERD <-> Workflow schema sync & quick fixes
+  syncEntityRename: (oldName: string, newName: string) => number;
+  syncAttributeRename: (entityName: string, oldField: string, newField: string, entities: ErdEntity[]) => number;
+  rebindEntityInWorkflow: (workflowId: string, oldEntityName: string, newEntityName: string, nodeId?: string | null) => number;
+  pruneOrphanedOnEmptyErd: () => number;
 
   onNodesChange: (changes: NodeChange[]) => void;
   onEdgesChange: (changes: EdgeChange[]) => void;
@@ -136,6 +170,7 @@ const useWorkflowStore = create<WorkflowState>()(
 
       return {
         workflows: [],
+        stateMachines: [],
         activeId: null,
         autoLayout: true,
         history: {},
@@ -164,7 +199,16 @@ const useWorkflowStore = create<WorkflowState>()(
 
         addWorkflow: (wf) => {
           const fresh = remapIds(wf);
-          set((s) => ({ workflows: [...s.workflows, fresh], activeId: fresh.id, highlight: null }));
+          set((s) => {
+            const existingIds = new Set(s.stateMachines.map((m) => m.id));
+            const addedSMs = (fresh.stateMachines ?? []).filter((m) => !existingIds.has(m.id));
+            return {
+              workflows: [...s.workflows, fresh],
+              stateMachines: addedSMs.length ? [...s.stateMachines, ...addedSMs] : s.stateMachines,
+              activeId: fresh.id,
+              highlight: null,
+            };
+          });
           return fresh.id;
         },
 
@@ -184,7 +228,8 @@ const useWorkflowStore = create<WorkflowState>()(
         deleteWorkflow: (id) =>
           set((s) => {
             const workflows = s.workflows.filter((w) => w.id !== id);
-            const { [id]: _removed, ...history } = s.history;
+            const history = { ...s.history };
+            delete history[id];
             return {
               workflows,
               history,
@@ -194,45 +239,142 @@ const useWorkflowStore = create<WorkflowState>()(
           }),
 
         addStateMachine: (workflowId, sm) => {
-          const id = newId('sm');
+          const id = sm.id ?? newId('sm');
+          const created: StateMachine = { ...sm, id };
           set((s) => ({
-            workflows: s.workflows.map((w) =>
-              w.id === workflowId
-                ? { ...w, stateMachines: [...(w.stateMachines || []), { ...sm, id }], updatedAt: now() }
-                : w
-            ),
+            stateMachines: [...s.stateMachines.filter((m) => m.id !== id), created],
+            workflows: workflowId
+              ? s.workflows.map((w) =>
+                  w.id === workflowId
+                    ? { ...w, stateMachines: [...(w.stateMachines || []).filter((m) => m.id !== id), created], updatedAt: now() }
+                    : w,
+                )
+              : s.workflows,
           }));
           return id;
         },
 
-        updateStateMachine: (workflowId, smId, patch) =>
-          set((s) => ({
-            workflows: s.workflows.map((w) =>
-              w.id === workflowId
-                ? {
-                    ...w,
-                    stateMachines: (w.stateMachines || []).map((sm) => (sm.id === smId ? { ...sm, ...patch } : sm)),
-                    updatedAt: now(),
-                  }
-                : w
-            ),
-          })),
+        updateStateMachine: (_workflowId, smId, patch) =>
+          set((s) => {
+            const inProject = s.stateMachines.some((m) => m.id === smId);
+            const existingFromWf = s.workflows.flatMap((w) => w.stateMachines ?? []).find((m) => m.id === smId);
+            const nextProjectSMs = inProject
+              ? s.stateMachines.map((sm) => (sm.id === smId ? { ...sm, ...patch } : sm))
+              : existingFromWf
+                ? [...s.stateMachines, { ...existingFromWf, ...patch }]
+                : s.stateMachines;
+            return {
+              stateMachines: nextProjectSMs,
+              workflows: s.workflows.map((w) =>
+                (w.stateMachines || []).some((sm) => sm.id === smId)
+                  ? {
+                      ...w,
+                      stateMachines: (w.stateMachines || []).map((sm) => (sm.id === smId ? { ...sm, ...patch } : sm)),
+                      updatedAt: now(),
+                    }
+                  : w,
+              ),
+            };
+          }),
 
-        deleteStateMachine: (workflowId, smId) =>
+        deleteStateMachine: (_workflowId, smId) =>
           set((s) => ({
+            stateMachines: s.stateMachines.filter((sm) => sm.id !== smId),
             workflows: s.workflows.map((w) =>
-              w.id === workflowId
+              (w.stateMachines || []).some((sm) => sm.id === smId)
                 ? { ...w, stateMachines: (w.stateMachines || []).filter((sm) => sm.id !== smId), updatedAt: now() }
-                : w
+                : w,
             ),
           })),
 
         setBackgroundJob: (workflowId, config) =>
           set((s) => ({
             workflows: s.workflows.map((w) =>
-              w.id === workflowId ? { ...w, backgroundJob: config, updatedAt: now() } : w
+              w.id === workflowId ? { ...w, backgroundJob: config, updatedAt: now() } : w,
             ),
           })),
+
+        syncEntityRename: (oldName, newName) => {
+          if (!oldName || !newName || oldName === newName) return 0;
+          let totalChanges = 0;
+          set((s) => {
+            const nextWorkflows = s.workflows.map((wf) => {
+              const res = renameEntityInWorkflow(wf, oldName, newName);
+              totalChanges += res.changes;
+              return res.workflow;
+            });
+            const smRes = renameEntityInStateMachines(s.stateMachines, oldName, newName);
+            totalChanges += smRes.changes;
+            if (totalChanges === 0) return {};
+            return { workflows: nextWorkflows, stateMachines: smRes.stateMachines };
+          });
+          return totalChanges;
+        },
+
+        syncAttributeRename: (entityName, oldField, newField, entities) => {
+          if (!entityName || !oldField || !newField || oldField === newField) return 0;
+          let totalChanges = 0;
+          set((s) => {
+            const nextWorkflows = s.workflows.map((wf) => {
+              const res = renameAttributeInWorkflow(wf, entityName, oldField, newField, entities);
+              totalChanges += res.changes;
+              return res.workflow;
+            });
+            const smRes = renameAttributeInStateMachines(s.stateMachines, entityName, oldField, newField);
+            totalChanges += smRes.changes;
+            if (totalChanges === 0) return {};
+            return { workflows: nextWorkflows, stateMachines: smRes.stateMachines };
+          });
+          return totalChanges;
+        },
+
+        rebindEntityInWorkflow: (workflowId, oldEntityName, newEntityName, nodeId) => {
+          if (!oldEntityName || !newEntityName || oldEntityName === newEntityName) return 0;
+          let totalChanges = 0;
+          set((s) => {
+            const nextWorkflows = s.workflows.map((wf) => {
+              if (wf.id !== workflowId) return wf;
+              const res = renameEntityInWorkflow(wf, oldEntityName, newEntityName, nodeId);
+              totalChanges += res.changes;
+              return res.workflow;
+            });
+            if (totalChanges === 0) return {};
+            return { workflows: nextWorkflows };
+          });
+          return totalChanges;
+        },
+
+        pruneOrphanedOnEmptyErd: () => {
+          let removed = 0;
+          set((s) => {
+            const allSMs = collectStateMachines(s.workflows, s.stateMachines);
+            const kept = s.workflows.filter((wf) => {
+              const refsEntity =
+                wf.nodes.some((n) => {
+                  if (n.data.config.entity && n.data.config.entity.trim() !== '') return true;
+                  if (n.data.kind === 'state.transition' && n.data.config.stateMachineId) {
+                    const sm = allSMs.find((m) => m.id === n.data.config.stateMachineId);
+                    if (sm?.entity) return true;
+                  }
+                  return false;
+                }) || (wf.stateMachines ?? []).some((sm) => Boolean(sm.entity));
+              if (refsEntity) {
+                removed++;
+                return false;
+              }
+              return true;
+            });
+            if (removed === 0) return {};
+            const nextActive = kept.some((w) => w.id === s.activeId) ? s.activeId : (kept[0]?.id ?? null);
+            return {
+              workflows: kept,
+              stateMachines: s.stateMachines.filter((sm) => !sm.entity),
+              activeId: nextActive,
+              highlight: null,
+            };
+          });
+          return removed;
+        },
 
         onNodesChange: (changes) => {
           const removals = changes.filter((c) => c.type === 'remove');
@@ -449,41 +591,50 @@ const useWorkflowStore = create<WorkflowState>()(
     },
     {
       name: 'scaffy-workflows',
-      version: 3,
+      version: 4,
       storage: createJSONStorage(() => localStorage),
       skipHydration: true,
       partialize: (s) => ({
         workflows: s.workflows.map((w) => ({
           ...w,
-          nodes: w.nodes.map(({ selected: _s, ...n }) => n as WFNode),
-          edges: w.edges.map(({ selected: _s, ...e }) => e as WFEdge),
+          nodes: w.nodes.map((node) => {
+            const copy = { ...node };
+            delete copy.selected;
+            return copy as WFNode;
+          }),
+          edges: w.edges.map((edge) => {
+            const copy = { ...edge };
+            delete copy.selected;
+            return copy as WFEdge;
+          }),
         })),
+        stateMachines: s.stateMachines,
         activeId: s.activeId,
         autoLayout: s.autoLayout,
       }),
       migrate: (persisted: unknown, version: number) => {
         // v1 builds never persisted anything, so there is nothing to carry forward.
         if (version === 0 || version === 1) {
-          return { workflows: [], activeId: null, autoLayout: true } as never;
+          return { workflows: [], stateMachines: [], activeId: null, autoLayout: true } as never;
         }
-        // v2 -> v3 added state machines and background jobs. Existing workflows are upgraded in
-        // place rather than discarded, so a version bump never costs the user their work.
-        if (version === 2) {
-          const state = persisted as {
-            workflows?: Partial<Workflow>[];
-            activeId: string | null;
-            autoLayout: boolean;
-          };
-          return {
-            ...state,
-            workflows: (state.workflows ?? []).map((w) => ({
-              ...w,
-              stateMachines: w.stateMachines ?? [],
-              backgroundJob: w.backgroundJob,
-            })),
-          } as never;
-        }
-        return persisted as never;
+        const state = persisted as {
+          workflows?: Partial<Workflow>[];
+          stateMachines?: StateMachine[];
+          activeId: string | null;
+          autoLayout: boolean;
+        };
+        const workflows = (state.workflows ?? []).map((w) => ({
+          ...w,
+          stateMachines: w.stateMachines ?? [],
+          backgroundJob: w.backgroundJob,
+        })) as Workflow[];
+        // v2 -> v3 -> v4: promote workflow-embedded state machines into the shared project-level list in place.
+        const mergedStateMachines = collectStateMachines(workflows, state.stateMachines ?? []);
+        return {
+          ...state,
+          workflows,
+          stateMachines: mergedStateMachines,
+        } as never;
       },
     },
   ),

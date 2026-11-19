@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import Editor, { DiffEditor } from '@monaco-editor/react';
 import { useDiagramStore } from '../store/useDiagramStore';
-import useWorkflowStore from '../store/useWorkflowStore';
+import useWorkflowStore, { collectStateMachines } from '../store/useWorkflowStore';
 import { generateWorkflowsSpring } from '../workflow/codegen/springBoot';
-import { API_BASE, downloadProject, erdEntitiesFromNodes } from '../workflow/codegen/download';
+import { API_BASE, downloadProject, erdEntitiesFromGraph } from '../workflow/codegen/download';
 import { downloadBlob, projectFolder, workflowOnlyZip } from '../workflow/codegen/package';
 import { useToast } from '../hooks/useToast';
 import {
@@ -429,6 +429,11 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
   const enabledFeatures = useDiagramStore((state) => state.enabledFeatures);
   const validationErrors = useDiagramStore((state) => state.validationErrors);
   const workflows = useWorkflowStore((state) => state.workflows);
+  const projectStateMachines = useWorkflowStore((state) => state.stateMachines);
+  const sharedStateMachines = useMemo(
+    () => collectStateMachines(workflows, projectStateMachines),
+    [workflows, projectStateMachines],
+  );
 
   const { showToast } = useToast();
 
@@ -487,12 +492,13 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
   // Compute Spring Boot workflow files reactively whenever workflows or diagram config changes
   const workflowGen = useMemo(() => {
     if (targetFramework !== 'SPRING_BOOT' || workflows.length === 0) return null;
-    const erdEntities = erdEntitiesFromNodes(nodes);
+    const erdEntities = erdEntitiesFromGraph(nodes, edges);
     return generateWorkflowsSpring(workflows, erdEntities, {
       basePackage,
       features: enabledFeatures,
+      sharedStateMachines,
     });
-  }, [targetFramework, workflows, nodes, basePackage, enabledFeatures]);
+  }, [targetFramework, workflows, nodes, edges, basePackage, enabledFeatures, sharedStateMachines]);
 
   const workflowFiles = useMemo<Record<string, string>>(() => {
     if (!workflowGen) return {};
@@ -621,9 +627,10 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
       if (response.ok) {
         const cData: Record<string, string> = await response.json();
         if (compareFramework === 'SPRING_BOOT' && workflows.length > 0) {
-          const wfGen = generateWorkflowsSpring(workflows, erdEntitiesFromNodes(nodes), {
+          const wfGen = generateWorkflowsSpring(workflows, erdEntitiesFromGraph(nodes, edges), {
             basePackage,
             features: enabledFeatures,
+            sharedStateMachines,
           });
           const prefixedWf: Record<string, string> = {};
           for (const [relPath, content] of Object.entries(wfGen.files)) {
@@ -639,7 +646,7 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
     } finally {
       setIsCompareFetching(false);
     }
-  }, [compareMode, compareFramework, nodes, getDiagramSchema, workflows, basePackage, enabledFeatures, rootFolderPrefix]);
+  }, [compareMode, compareFramework, nodes, edges, getDiagramSchema, workflows, basePackage, enabledFeatures, rootFolderPrefix, sharedStateMachines]);
 
   // Trigger preview fetch on diagram or workflow change
   useEffect(() => {

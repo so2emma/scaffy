@@ -76,12 +76,22 @@ export const BackgroundJobPanel: React.FC<BackgroundJobPanelProps> = ({ wf, onCl
         )}
 
         {enabled && (
-          <div className="rounded-md border border-border bg-surface-2/50 p-3 text-xs text-muted">
-            <p className="font-medium text-content">Note:</p>
-            <ul className="mt-1 space-y-1 pl-4">
-              <li className="list-disc">The generated code includes a job queue backed by a database table.</li>
-              <li className="list-disc">Failed jobs are logged and can be retried manually via admin endpoints.</li>
-              <li className="list-disc">Schedule triggers always run in the background regardless of this setting.</li>
+          <div className="space-y-2 rounded-md border border-border bg-surface-2/50 p-3 text-xs text-muted">
+            <p className="font-medium text-content">Generated behavior</p>
+            <ul className="space-y-1 pl-4">
+              <li className="list-disc">
+                HTTP triggers return <code className="text-content">202 Accepted</code> with{' '}
+                <code className="text-content">{`{ jobId, status: "PENDING" }`}</code> and queue via{' '}
+                <code className="text-content">WorkflowJobService</code>.
+              </li>
+              <li className="list-disc">
+                Jobs are persisted in the <code className="text-content">workflow_jobs</code> table and inspectable at{' '}
+                <code className="text-content">GET /api/workflow-jobs</code>.
+              </li>
+              <li className="list-disc">
+                Failed jobs can be re-queued manually via{' '}
+                <code className="text-content">POST /api/workflow-jobs/&#123;id&#125;/retry</code>.
+              </li>
             </ul>
           </div>
         )}

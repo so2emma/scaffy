@@ -65,6 +65,8 @@ interface WfGen {
   trigger: WFNode;
   usesHttp: boolean;
   usesMail: boolean;
+  usesStateMachines: boolean;
+  backgroundJob?: Workflow['backgroundJob'];
 }
 
 function genWorkflow(wf: Workflow, entities: ErdEntity[], pkg: string): WfGen {
@@ -87,6 +89,7 @@ function genWorkflow(wf: Workflow, entities: ErdEntity[], pkg: string): WfGen {
   const importEntity = (name: string) => imp.add(`${pkg}.entity.${name}`);
   let usesHttp = false;
   let usesMail = false;
+  let usesStateMachines = false;
 
   // Stable, readable method numbering: breadth-first from the trigger.
   const order: string[] = [];
@@ -227,21 +230,28 @@ function genWorkflow(wf: Workflow, entities: ErdEntity[], pkg: string): WfGen {
         body = `${I}mailer.send(Expr.str(${eval_(c.to)}), Expr.str(${eval_(c.subject)}), Expr.str(${eval_(c.body)}));\n` + call(node, 'next');
         break;
       case 'state.transition': {
+        usesStateMachines = true;
         const sm = (wf.stateMachines || []).find((m) => m.id === c.stateMachineId);
         if (!sm) {
+          imp.add(`${pkg}.workflow.runtime.WorkflowFailedException`);
           body = `${I}throw new WorkflowFailedException("State machine not configured");\n`;
           break;
         }
-        const ent = entityMap.get(sm.entity);
-        if (!ent) {
+        const smEnt = entityMap.get(sm.entity);
+        if (!smEnt) {
+          imp.add(`${pkg}.workflow.runtime.WorkflowFailedException`);
           body = `${I}throw new WorkflowFailedException("State machine entity not found");\n`;
           break;
         }
         importEntity(sm.entity);
         imp.add(`${pkg}.workflow.runtime.Q`, `${pkg}.workflow.runtime.StateMachineTransition`);
-        const enumType = javaType(sm.entity, ent.attributes.find((a) => a.name === sm.field)!);
+        const enumType = javaType(sm.entity, smEnt.attributes.find((a) => a.name === sm.field)!);
         importEntity(enumType);
-        const transitionsArray = sm.transitions.map((t) => `new StateMachineTransition.Transition<>(${enumType}.${t.from}, ${enumType}.${t.to})`).join(', ');
+        const transitionsArray = sm.transitions
+          .map((t) => `new StateMachineTransition.Transition<>(${enumType}.${t.from}, ${enumType}.${t.to})`)
+          .join(', ');
+        const failedBranch = call(node, 'failed', I + '    ');
+        if (!failedBranch) imp.add(`${pkg}.workflow.runtime.WorkflowFailedException`);
         body =
           `${I}${sm.entity} target = Q.managed(em, ${sm.entity}.class, ${eval_(c.target)});\n` +
           `${I}${enumType} targetState = Conv.to(${eval_(c.toState)}, ${enumType}.class);\n` +
@@ -252,7 +262,7 @@ function genWorkflow(wf: Workflow, entities: ErdEntity[], pkg: string): WfGen {
           call(node, 'ok', I + '    ') +
           `${I}} else {\n` +
           `${I}    String msg = "Cannot transition from " + (currentState == null ? "null" : currentState.name()) + " to " + targetState.name();\n` +
-          (call(node, 'failed', I + '    ') || `${I}    throw new WorkflowFailedException(msg);\n`) +
+          (failedBranch || `${I}    throw new WorkflowFailedException(msg);\n`) +
           `${I}}\n`;
         break;
       }
@@ -309,13 +319,24 @@ ${ctor}
 ${methods.join('\n\n')}
 }
 `;
-  return { className, code, trigger, usesHttp, usesMail };
+  return {
+    className,
+    code,
+    trigger,
+    usesHttp,
+    usesMail,
+    usesStateMachines,
+    backgroundJob: wf.backgroundJob,
+  };
 }
 
 function genController(g: WfGen, pkg: string, secretKey: string | null): string {
   const c = g.trigger.data.config;
   const isWebhook = g.trigger.data.kind === 'trigger.webhook';
   const path = isWebhook ? c.path! : `/api/workflows/${c.path}`;
+  const isAsync = Boolean(g.backgroundJob?.enabled);
+  const maxRetries = Math.max(0, Math.min(10, g.backgroundJob?.maxRetries ?? 3));
+
   const imp = new Imports().add(
     `${pkg}.workflow.runtime.WorkflowResponses`,
     'org.springframework.http.ResponseEntity',
@@ -324,35 +345,89 @@ function genController(g: WfGen, pkg: string, secretKey: string | null): string 
     'org.springframework.web.bind.annotation.RestController',
     'java.util.Map',
   );
+  if (isAsync) imp.add(`${pkg}.workflow.runtime.WorkflowJobService`);
   if (secretKey) imp.add('org.springframework.beans.factory.annotation.Value', 'org.springframework.web.bind.annotation.RequestHeader');
   const secretField = secretKey ? `\n    @Value("\${${secretKey}:}")\n    private String secret;\n` : '';
   const headerParam = secretKey ? `@RequestHeader(value = "X-Webhook-Secret", required = false) String providedSecret,\n            ` : '';
   const check = secretKey
     ? `        if (!WorkflowResponses.secretMatches(secret, providedSecret)) {\n            return WorkflowResponses.unauthorized();\n        }\n`
     : '';
+
+  const fields = isAsync
+    ? `    private final ${g.className} workflow;\n    private final WorkflowJobService jobService;`
+    : `    private final ${g.className} workflow;`;
+
+  const ctor = isAsync
+    ? `    public ${g.className}Controller(${g.className} workflow, WorkflowJobService jobService) {\n        this.workflow = workflow;\n        this.jobService = jobService;\n        this.jobService.register(${jstr(g.className)}, workflow::run, ${maxRetries});\n    }`
+    : `    public ${g.className}Controller(${g.className} workflow) {\n        this.workflow = workflow;\n    }`;
+
+  const bodyLines = isAsync
+    ? `        Map<String, Object> vars = WorkflowResponses.input(body);\n        Long jobId = jobService.enqueue(${jstr(g.className)}, vars, ${maxRetries});\n        jobService.executeAsync(jobId, workflow::run, ${maxRetries});\n        return WorkflowResponses.accepted(jobId);`
+    : `        return WorkflowResponses.call(() -> workflow.run(WorkflowResponses.input(body)));`;
+
+  const javadocMode = isAsync
+    ? ` Queues execution asynchronously via {@link WorkflowJobService} (HTTP 202 Accepted, up to ${maxRetries} retries).`
+    : '';
+
   return `package ${pkg}.workflow;
 
 ${imp.render()}
 
-/** HTTP trigger for {@link ${g.className}}. The JSON request body is available to steps as {{input}}. */
+/** HTTP trigger for {@link ${g.className}}. The JSON request body is available to steps as {{input}}.${javadocMode} */
 @RestController
 public class ${g.className}Controller {
 
-    private final ${g.className} workflow;
+${fields}
 ${secretField}
-    public ${g.className}Controller(${g.className} workflow) {
-        this.workflow = workflow;
-    }
+${ctor}
 
     @PostMapping(${jstr(path)})
     public ResponseEntity<Map<String, Object>> trigger(${headerParam}@RequestBody(required = false) Object body) {
-${check}        return WorkflowResponses.call(() -> workflow.run(WorkflowResponses.input(body)));
+${check}${bodyLines}
     }
 }
 `;
 }
 
 function genSchedule(g: WfGen, pkg: string): string {
+  const isAsync = Boolean(g.backgroundJob?.enabled);
+  const maxRetries = Math.max(0, Math.min(10, g.backgroundJob?.maxRetries ?? 3));
+
+  if (isAsync) {
+    return `package ${pkg}.workflow;
+
+import ${pkg}.workflow.runtime.WorkflowJobService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+import java.util.HashMap;
+
+/** Schedule trigger for {@link ${g.className}}: ${comment(getNodeDef('trigger.schedule').summary(g.trigger.data.config))} (tracked via WorkflowJobService). */
+@Component
+public class ${g.className}Schedule {
+
+    private static final Logger log = LoggerFactory.getLogger(${g.className}Schedule.class);
+    private final ${g.className} workflow;
+    private final WorkflowJobService jobService;
+
+    public ${g.className}Schedule(${g.className} workflow, WorkflowJobService jobService) {
+        this.workflow = workflow;
+        this.jobService = jobService;
+        this.jobService.register(${jstr(g.className)}, workflow::run, ${maxRetries});
+    }
+
+    @Scheduled(cron = ${jstr(g.trigger.data.config.cron)})
+    public void fire() {
+        Long jobId = jobService.enqueue(${jstr(g.className)}, new HashMap<>(), ${maxRetries});
+        jobService.executeAsync(jobId, workflow::run, ${maxRetries});
+        log.info("${g.className}: queued scheduled job {}", jobId);
+    }
+}
+`;
+  }
+
   return `package ${pkg}.workflow;
 
 import ${pkg}.workflow.runtime.WorkflowResult;
@@ -388,6 +463,7 @@ public class ${g.className}Schedule {
 }
 
 function genDispatcher(events: WfGen[], pkg: string): string {
+  const hasAsync = events.some((g) => Boolean(g.backgroundJob?.enabled));
   const imp = new Imports().add(
     `${pkg}.workflow.runtime.RecordChangedEvent`,
     'org.slf4j.Logger',
@@ -399,16 +475,40 @@ function genDispatcher(events: WfGen[], pkg: string): string {
     'java.util.Map',
     'java.util.Set',
   );
+  if (hasAsync) imp.add(`${pkg}.workflow.runtime.WorkflowJobService`);
   events.forEach((g) => imp.add(`${pkg}.entity.${g.trigger.data.config.entity}`));
-  const fields = events.map((g, i) => `    private final ${g.className} w${i};`).join('\n');
-  const params = events.map((g, i) => `${g.className} w${i}`).join(', ');
-  const assigns = events.map((_, i) => `        this.w${i} = w${i};`).join('\n');
+
+  const fieldsList = events.map((g, i) => `    private final ${g.className} w${i};`);
+  if (hasAsync) fieldsList.push('    private final WorkflowJobService jobService;');
+  const fields = fieldsList.join('\n');
+
+  const paramsList = events.map((g, i) => `${g.className} w${i}`);
+  if (hasAsync) paramsList.push('WorkflowJobService jobService');
+  const params = paramsList.join(', ');
+
+  const assignList = events.map((_, i) => `        this.w${i} = w${i};`);
+  if (hasAsync) {
+    assignList.push('        this.jobService = jobService;');
+    events.forEach((g, i) => {
+      if (g.backgroundJob?.enabled) {
+        const retries = Math.max(0, Math.min(10, g.backgroundJob.maxRetries ?? 3));
+        assignList.push(`        this.jobService.register(${jstr(g.className)}, w${i}::run, ${retries});`);
+      }
+    });
+  }
+  const assigns = assignList.join('\n');
+
   const cases = events
     .map((g, i) => {
       const c = g.trigger.data.config;
+      if (g.backgroundJob?.enabled) {
+        const retries = Math.max(0, Math.min(10, g.backgroundJob.maxRetries ?? 3));
+        return `        if (event.entity() instanceof ${c.entity} && ${jstr(c.event || 'created')}.equals(event.event())) {\n            Long jobId = jobService.enqueue(${jstr(g.className)}, Map.of("record", event.entity()), ${retries});\n            jobService.executeAsync(jobId, w${i}::run, ${retries});\n        }`;
+      }
       return `        if (event.entity() instanceof ${c.entity} && ${jstr(c.event || 'created')}.equals(event.event())) {\n            dispatch("${g.className}", () -> w${i}.run(Map.of("record", event.entity())));\n        }`;
     })
     .join('\n');
+
   return `package ${pkg}.workflow;
 
 ${imp.render()}
@@ -503,7 +603,8 @@ export function generateWorkflowsSpring(workflows: Workflow[], entities: ErdEnti
     events: events.length > 0,
     schedule: gens.some((g) => g.trigger.data.kind === 'trigger.schedule'),
     props: props.length > 0,
-    backgroundJobs: backgroundJobsEnabled,
+    backgroundJobs: backgroundJobsEnabled || ok.some((wf) => Boolean(wf.backgroundJob?.enabled)),
+    stateMachines: gens.some((g) => g.usesStateMachines) || ok.some((wf) => (wf.stateMachines?.length ?? 0) > 0),
   };
   for (const [name, content] of Object.entries(RUNTIME_FILES(pkg, needs))) files[`${pkgPath}runtime/${name}`] = content;
   if (props.length) files['src/main/resources/workflows.properties'] = props.join('\n') + '\n';

@@ -11,6 +11,7 @@ export interface RuntimeNeeds {
   schedule: boolean;
   props: boolean;
   backgroundJobs: boolean;
+  stateMachines: boolean;
 }
 
 export function RUNTIME_FILES(pkg: string, needs: RuntimeNeeds): Record<string, string> {
@@ -24,6 +25,10 @@ public record WorkflowResult(boolean success, String message, Object result) {
 
     public static WorkflowResult ok(String message, Object result) {
         return new WorkflowResult(true, message, result);
+    }
+
+    public static WorkflowResult failed(String message) {
+        return new WorkflowResult(false, message == null || message.isEmpty() ? "Workflow failed" : message, null);
     }
 }
 `;
@@ -469,13 +474,14 @@ public final class Conv {
 }
 `;
 
-  files['StateMachineTransition.java'] = String.raw`package ${p};
+  if (needs.stateMachines) {
+    files['StateMachineTransition.java'] = String.raw`package ${p};
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * State machine transition validator. Checks if a transition from one state to another is allowed.
@@ -492,8 +498,12 @@ public final class StateMachineTransition<E extends Enum<E>> {
         this.stateType = stateType;
         this.allowed = new HashMap<>();
         for (Transition<E> t : transitions) {
-            allowed.computeIfAbsent(t.from(), k -> new java.util.HashSet<>()).add(t.to());
+            allowed.computeIfAbsent(t.from(), k -> new HashSet<>()).add(t.to());
         }
+    }
+
+    public Class<E> stateType() {
+        return stateType;
     }
 
     public boolean canTransition(E from, E to) {
@@ -512,6 +522,7 @@ public final class StateMachineTransition<E extends Enum<E>> {
     }
 }
 `;
+  }
 
   files['Q.java'] = String.raw`package ${p};
 
@@ -663,6 +674,15 @@ public final class WorkflowResponses {
             return false;
         }
         return MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8), provided.getBytes(StandardCharsets.UTF_8));
+    }
+
+    public static ResponseEntity<Map<String, Object>> accepted(Long jobId) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("success", true);
+        m.put("jobId", jobId);
+        m.put("status", "PENDING");
+        m.put("message", "Workflow queued for background execution");
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(m);
     }
 
     public static ResponseEntity<Map<String, Object>> unauthorized() {
@@ -868,8 +888,8 @@ public class WorkflowPropertiesConfig {
 `;
   }
 
-  // Background job infrastructure (always included if backgroundJobs feature is enabled)
-  files['WorkflowJob.java'] = String.raw`package ${p};
+  if (needs.backgroundJobs) {
+    files['WorkflowJob.java'] = String.raw`package ${p};
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -912,6 +932,8 @@ public class WorkflowJob {
 
     private Integer attemptCount = 0;
 
+    private Integer maxRetries = 3;
+
     @Lob
     private String errorMessage;
 
@@ -921,7 +943,6 @@ public class WorkflowJob {
     @Lob
     private String resultJson;
 
-    // Getters and setters
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
 
@@ -943,6 +964,9 @@ public class WorkflowJob {
     public Integer getAttemptCount() { return attemptCount; }
     public void setAttemptCount(Integer attemptCount) { this.attemptCount = attemptCount; }
 
+    public Integer getMaxRetries() { return maxRetries; }
+    public void setMaxRetries(Integer maxRetries) { this.maxRetries = maxRetries; }
+
     public String getErrorMessage() { return errorMessage; }
     public void setErrorMessage(String errorMessage) { this.errorMessage = errorMessage; }
 
@@ -954,7 +978,7 @@ public class WorkflowJob {
 }
 `;
 
-  files['WorkflowJobRepository.java'] = String.raw`package ${p};
+    files['WorkflowJobRepository.java'] = String.raw`package ${p};
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
@@ -968,7 +992,7 @@ public interface WorkflowJobRepository extends JpaRepository<WorkflowJob, Long> 
 }
 `;
 
-  files['AsyncConfig.java'] = String.raw`package ${p};
+    files['AsyncConfig.java'] = String.raw`package ${p};
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -995,150 +1019,260 @@ public class AsyncConfig {
 }
 `;
 
-  files['WorkflowJobService.java'] = String.raw`package ${p};
+    files['WorkflowJobService.java'] = String.raw`package ${p};
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
-/** Manages background workflow execution and retry logic. */
+/** Manages background workflow execution, exponential backoff retries, and manual re-queuing. */
 @Service
 public class WorkflowJobService {
 
     private static final Logger log = LoggerFactory.getLogger(WorkflowJobService.class);
+    private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
+
+    private record RegisteredWorkflow(Function<Map<String, Object>, WorkflowResult> runner, int defaultMaxRetries) {}
+
     private final WorkflowJobRepository repository;
     private final ObjectMapper objectMapper;
+    private final TransactionTemplate requiresNewTx;
+    private final Map<String, RegisteredWorkflow> registry = new ConcurrentHashMap<>();
 
-    public WorkflowJobService(WorkflowJobRepository repository, ObjectMapper objectMapper) {
+    public WorkflowJobService(
+            WorkflowJobRepository repository,
+            ObjectMapper objectMapper,
+            PlatformTransactionManager transactionManager) {
         this.repository = repository;
         this.objectMapper = objectMapper;
+        this.requiresNewTx = new TransactionTemplate(transactionManager);
+        this.requiresNewTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    }
+
+    /** Registers a workflow runner so failed jobs can be retried via the admin endpoint. */
+    public void register(String workflowName, Function<Map<String, Object>, WorkflowResult> runner, int defaultMaxRetries) {
+        registry.put(workflowName, new RegisteredWorkflow(runner, Math.max(0, defaultMaxRetries)));
+    }
+
+    /** Enqueues a workflow with the default retry budget (3 retries). */
+    @Transactional
+    public Long enqueue(String workflowName, Map<String, Object> input) {
+        return enqueue(workflowName, input, 3);
     }
 
     /**
-     * Enqueue a workflow to run in the background.
+     * Enqueues a workflow to run in the background.
      * @param workflowName Name of the workflow class (e.g., "ProcessOrderWorkflow")
      * @param input Input map to pass to the workflow
+     * @param maxRetries Number of retries after an initial failure (0-10)
      * @return Job ID
      */
     @Transactional
-    public Long enqueue(String workflowName, Map<String, Object> input) {
+    public Long enqueue(String workflowName, Map<String, Object> input, int maxRetries) {
         WorkflowJob job = new WorkflowJob();
         job.setWorkflowName(workflowName);
         job.setStatus(WorkflowJob.Status.PENDING);
+        job.setMaxRetries(Math.max(0, Math.min(10, maxRetries)));
         try {
             job.setInputJson(objectMapper.writeValueAsString(input));
         } catch (Exception e) {
             job.setInputJson("{}");
         }
         WorkflowJob saved = repository.save(job);
-        log.info("Enqueued job {} for workflow {}", saved.getId(), workflowName);
+        log.info("Enqueued job {} for workflow {} (maxRetries={})", saved.getId(), workflowName, job.getMaxRetries());
         return saved.getId();
     }
 
+    /** Resets a FAILED job back to PENDING so it can be re-executed asynchronously. */
+    @Transactional
+    public Optional<WorkflowJob> prepareRetry(Long jobId) {
+        Optional<WorkflowJob> found = repository.findById(jobId);
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        WorkflowJob job = found.get();
+        if (job.getStatus() != WorkflowJob.Status.FAILED) {
+            throw new IllegalStateException("Only FAILED jobs can be retried (current status: " + job.getStatus() + ")");
+        }
+        if (!registry.containsKey(job.getWorkflowName())) {
+            throw new IllegalStateException("No background runner registered for workflow " + job.getWorkflowName());
+        }
+        job.setStatus(WorkflowJob.Status.PENDING);
+        job.setAttemptCount(0);
+        job.setErrorMessage(null);
+        job.setCompletedAt(null);
+        return Optional.of(repository.save(job));
+    }
+
+    /** Executes a previously registered workflow job asynchronously (used by manual retry). */
+    @Async("workflowExecutor")
+    public void executeRegisteredAsync(Long jobId) {
+        WorkflowJob job = repository.findById(jobId).orElse(null);
+        if (job == null) {
+            return;
+        }
+        RegisteredWorkflow registered = registry.get(job.getWorkflowName());
+        if (registered == null) {
+            log.warn("No runner registered for workflow {}", job.getWorkflowName());
+            return;
+        }
+        int retries = job.getMaxRetries() != null ? job.getMaxRetries() : registered.defaultMaxRetries();
+        runWithRetries(jobId, registered.runner(), retries);
+    }
+
     /**
-     * Execute a job asynchronously. Retries on failure up to maxRetries times.
-     * Each attempt runs in its own transaction.
+     * Executes a job asynchronously with exponential backoff retries up to {@code maxRetries}.
      */
     @Async("workflowExecutor")
     public void executeAsync(Long jobId, Function<Map<String, Object>, WorkflowResult> runner, int maxRetries) {
-        try {
-            execute(jobId, runner, maxRetries);
-        } catch (Exception e) {
-            log.error("Uncaught exception in job {}: {}", jobId, e.getMessage(), e);
+        runWithRetries(jobId, runner, Math.max(0, maxRetries));
+    }
+
+    private void runWithRetries(Long jobId, Function<Map<String, Object>, WorkflowResult> runner, int maxRetries) {
+        int maxAttempts = Math.max(1, maxRetries + 1);
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            boolean done = executeSingleAttempt(jobId, runner, attempt, maxAttempts);
+            if (done) {
+                return;
+            }
+            if (attempt < maxAttempts) {
+                long backoffMs = Math.min(30_000L, 1000L * (1L << Math.min(attempt - 1, 5)));
+                try {
+                    Thread.sleep(backoffMs);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    markInterrupted(jobId);
+                    return;
+                }
+            }
         }
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    protected void execute(Long jobId, Function<Map<String, Object>, WorkflowResult> runner, int maxRetries) {
-        WorkflowJob job = repository.findById(jobId).orElse(null);
-        if (job == null) {
-            log.warn("Job {} not found", jobId);
-            return;
-        }
-        if (job.getStatus() != WorkflowJob.Status.PENDING) {
-            log.warn("Job {} is not PENDING (status={})", jobId, job.getStatus());
-            return;
-        }
+    private boolean executeSingleAttempt(
+            Long jobId,
+            Function<Map<String, Object>, WorkflowResult> runner,
+            int attempt,
+            int maxAttempts) {
+        Map<String, Object> input = requiresNewTx.execute(status -> {
+            WorkflowJob job = repository.findById(jobId).orElse(null);
+            if (job == null || job.getStatus() != WorkflowJob.Status.PENDING) {
+                return null;
+            }
+            job.setStatus(WorkflowJob.Status.RUNNING);
+            job.setStartedAt(LocalDateTime.now());
+            job.setAttemptCount(attempt);
+            repository.save(job);
+            try {
+                return job.getInputJson() != null && !job.getInputJson().isEmpty()
+                        ? objectMapper.readValue(job.getInputJson(), MAP_TYPE)
+                        : new HashMap<>();
+            } catch (Exception e) {
+                return new HashMap<>();
+            }
+        });
 
-        job.setStatus(WorkflowJob.Status.RUNNING);
-        job.setStartedAt(LocalDateTime.now());
-        job.setAttemptCount(job.getAttemptCount() + 1);
-        repository.save(job);
-
-        Map<String, Object> input;
-        try {
-            input = job.getInputJson() != null && !job.getInputJson().isEmpty()
-                    ? objectMapper.readValue(job.getInputJson(), Map.class)
-                    : new HashMap<>();
-        } catch (Exception e) {
-            input = new HashMap<>();
+        if (input == null) {
+            return true;
         }
 
         WorkflowResult result;
         try {
             result = runner.apply(input);
         } catch (Exception e) {
-            result = WorkflowResult.ok(false, e.getMessage(), null);
+            result = WorkflowResult.failed(e.getMessage());
         }
 
-        job = repository.findById(jobId).orElse(job);
-        job.setCompletedAt(LocalDateTime.now());
-
-        if (result.success()) {
-            job.setStatus(WorkflowJob.Status.SUCCEEDED);
-            try {
-                job.setResultJson(objectMapper.writeValueAsString(result.result()));
-            } catch (Exception e) {
-                job.setResultJson(null);
+        final WorkflowResult finalResult = result;
+        Boolean finished = requiresNewTx.execute(status -> {
+            WorkflowJob job = repository.findById(jobId).orElse(null);
+            if (job == null) {
+                return true;
             }
-            log.info("Job {} succeeded: {}", jobId, result.message());
-        } else {
-            if (job.getAttemptCount() < maxRetries) {
-                log.warn("Job {} failed (attempt {}/{}): {}. Retrying...", jobId, job.getAttemptCount(), maxRetries, result.message());
+            if (finalResult.success()) {
+                job.setStatus(WorkflowJob.Status.SUCCEEDED);
+                job.setCompletedAt(LocalDateTime.now());
+                job.setErrorMessage(null);
+                try {
+                    job.setResultJson(objectMapper.writeValueAsString(finalResult.result()));
+                } catch (Exception e) {
+                    job.setResultJson(null);
+                }
+                repository.save(job);
+                log.info("Job {} succeeded on attempt {}: {}", jobId, attempt, finalResult.message());
+                return true;
+            }
+
+            if (attempt < maxAttempts) {
                 job.setStatus(WorkflowJob.Status.PENDING);
+                job.setErrorMessage(finalResult.message());
                 job.setCompletedAt(null);
                 repository.save(job);
-                executeAsync(jobId, runner, maxRetries);
-                return;
-            } else {
-                job.setStatus(WorkflowJob.Status.FAILED);
-                job.setErrorMessage(result.message());
-                log.error("Job {} failed after {} attempts: {}", jobId, job.getAttemptCount(), result.message());
+                log.warn("Job {} failed (attempt {}/{}): {}. Retrying...", jobId, attempt, maxAttempts, finalResult.message());
+                return false;
             }
-        }
-        repository.save(job);
+
+            job.setStatus(WorkflowJob.Status.FAILED);
+            job.setCompletedAt(LocalDateTime.now());
+            job.setErrorMessage(finalResult.message());
+            repository.save(job);
+            log.error("Job {} failed after {} attempts: {}", jobId, attempt, finalResult.message());
+            return true;
+        });
+
+        return Boolean.TRUE.equals(finished);
+    }
+
+    private void markInterrupted(Long jobId) {
+        requiresNewTx.executeWithoutResult(status -> repository.findById(jobId).ifPresent(job -> {
+            job.setStatus(WorkflowJob.Status.FAILED);
+            job.setCompletedAt(LocalDateTime.now());
+            job.setErrorMessage("Retry interrupted");
+            repository.save(job);
+        }));
     }
 }
 `;
 
-  files['WorkflowJobController.java'] = String.raw`package ${p};
+    files['WorkflowJobController.java'] = String.raw`package ${p};
 
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
-/** REST API for inspecting background workflow jobs. */
+/** REST API for inspecting and retrying background workflow jobs. */
 @RestController
 @RequestMapping("/api/workflow-jobs")
 public class WorkflowJobController {
 
     private final WorkflowJobRepository repository;
+    private final WorkflowJobService jobService;
 
-    public WorkflowJobController(WorkflowJobRepository repository) {
+    public WorkflowJobController(WorkflowJobRepository repository, WorkflowJobService jobService) {
         this.repository = repository;
+        this.jobService = jobService;
     }
 
     @GetMapping
@@ -1168,8 +1302,32 @@ public class WorkflowJobController {
         }
         return repository.findByStatusOrderByCreatedAtDesc(s);
     }
+
+    @PostMapping("/{id}/retry")
+    public ResponseEntity<Map<String, Object>> retry(@PathVariable Long id) {
+        try {
+            Optional<WorkflowJob> prepared = jobService.prepareRetry(id);
+            if (prepared.isEmpty()) {
+                return ResponseEntity.notFound().build();
+            }
+            WorkflowJob job = prepared.get();
+            jobService.executeRegisteredAsync(job.getId());
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("success", true);
+            body.put("jobId", job.getId());
+            body.put("status", job.getStatus().name());
+            body.put("message", "Job queued for retry");
+            return ResponseEntity.status(HttpStatus.ACCEPTED).body(body);
+        } catch (IllegalStateException e) {
+            Map<String, Object> err = new LinkedHashMap<>();
+            err.put("success", false);
+            err.put("message", e.getMessage());
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(err);
+        }
+    }
 }
 `;
+  }
 
   return files;
 }

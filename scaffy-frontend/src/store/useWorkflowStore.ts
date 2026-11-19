@@ -1,0 +1,446 @@
+import { create } from 'zustand';
+import { persist, createJSONStorage } from 'zustand/middleware';
+import { applyEdgeChanges, applyNodeChanges, type Connection, type EdgeChange, type NodeChange } from '@xyflow/react';
+import { newId, type NodeConfig, type NodeKind, type WFEdge, type WFNode, type Workflow } from '../workflow/model';
+import { getNodeDef, isTrigger } from '../workflow/nodeDefs';
+import { layoutNodes, NODE_H, outgoing, reaches } from '../workflow/graph';
+
+type Snapshot = { nodes: WFNode[]; edges: WFEdge[] };
+type History = { past: Snapshot[]; future: Snapshot[]; lastKey?: string; lastAt?: number };
+
+export interface RunHighlight {
+  visited: string[];
+  edges: string[];
+  failedNodeId?: string | null;
+}
+
+export interface AddStepTarget {
+  /** Connect the new step after this node/handle. If the handle already leads somewhere, the step is inserted in between. */
+  after?: { nodeId: string; handle: string };
+  /** Insert the new step on an existing edge. */
+  edgeId?: string;
+  /** Drop position (flow coordinates) when no connection target is given. */
+  position?: { x: number; y: number };
+}
+
+interface WorkflowState {
+  workflows: Workflow[];
+  activeId: string | null;
+  autoLayout: boolean;
+  history: Record<string, History>;
+  highlight: RunHighlight | null;
+
+  setActive: (id: string | null) => void;
+  createWorkflow: (name: string, trigger: NodeKind) => string;
+  addWorkflow: (wf: Workflow) => string;
+  renameWorkflow: (id: string, name: string) => void;
+  setDescription: (id: string, description: string) => void;
+  setEnabled: (id: string, enabled: boolean) => void;
+  duplicateWorkflow: (id: string) => string | null;
+  deleteWorkflow: (id: string) => void;
+
+  // State machine management
+  addStateMachine: (workflowId: string, sm: Omit<import('../workflow/model').StateMachine, 'id'>) => string;
+  updateStateMachine: (workflowId: string, smId: string, patch: Partial<import('../workflow/model').StateMachine>) => void;
+  deleteStateMachine: (workflowId: string, smId: string) => void;
+  setBackgroundJob: (workflowId: string, config: { enabled: boolean; maxRetries?: number }) => void;
+
+  onNodesChange: (changes: NodeChange[]) => void;
+  onEdgesChange: (changes: EdgeChange[]) => void;
+  connect: (c: Connection) => void;
+  addStep: (kind: NodeKind, target: AddStepTarget) => string | null;
+  deleteNode: (nodeId: string) => void;
+  selectNode: (nodeId: string | null) => void;
+  updateConfig: (nodeId: string, patch: Partial<NodeConfig>) => void;
+  updateTitle: (nodeId: string, title: string) => void;
+  changeTrigger: (kind: NodeKind) => void;
+
+  snapshot: (coalesceKey?: string) => void;
+  undo: () => void;
+  redo: () => void;
+  tidy: () => void;
+  setAutoLayout: (v: boolean) => void;
+  setHighlight: (h: RunHighlight | null) => void;
+}
+
+const now = () => new Date().toISOString();
+const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
+
+export function makeNode(kind: NodeKind, position = { x: 0, y: 0 }): WFNode {
+  const def = getNodeDef(kind);
+  return {
+    id: newId('n'),
+    type: 'wf',
+    position,
+    data: { kind, title: def.label, config: def.defaults() },
+    ...(isTrigger(kind) ? { deletable: false } : {}),
+  };
+}
+
+export function makeEdge(source: string, sourceHandle: string, target: string): WFEdge {
+  return { id: newId('e'), source, sourceHandle, target, type: 'wf' };
+}
+
+/** Pure connection rule check used by React Flow's isValidConnection and by connect(). */
+export function canConnect(wf: Workflow | undefined, c: { source: string | null; target: string | null }): boolean {
+  if (!wf || !c.source || !c.target || c.source === c.target) return false;
+  const target = wf.nodes.find((n) => n.id === c.target);
+  if (!target || isTrigger(target.data.kind)) return false;
+  // No cycles: the target must not already lead back to the source.
+  return !reaches(wf.edges, c.target, c.source);
+}
+
+/** Give a workflow fresh node/edge ids (used for templates and duplicates). */
+export function remapIds(wf: Workflow): Workflow {
+  const map = new Map<string, string>();
+  const nodes = wf.nodes.map((n) => {
+    const id = newId('n');
+    map.set(n.id, id);
+    return { ...clone(n), id, selected: false };
+  });
+  const edges = wf.edges
+    .filter((e) => map.has(e.source) && map.has(e.target))
+    .map((e) => ({ ...e, id: newId('e'), source: map.get(e.source)!, target: map.get(e.target)!, selected: false }));
+  return { ...wf, id: newId('wf'), nodes, edges, createdAt: now(), updatedAt: now() };
+}
+
+const useWorkflowStore = create<WorkflowState>()(
+  persist(
+    (set, get) => {
+      /** Apply a change to the active workflow's graph. */
+      const mutate = (fn: (wf: Workflow) => Partial<Workflow> | null) => {
+        const { workflows, activeId } = get();
+        const wf = workflows.find((w) => w.id === activeId);
+        if (!wf) return;
+        const patch = fn(wf);
+        if (!patch) return;
+        set({ workflows: workflows.map((w) => (w.id === wf.id ? { ...w, ...patch, updatedAt: now() } : w)) });
+      };
+      const active = () => get().workflows.find((w) => w.id === get().activeId);
+      const relayout = (nodes: WFNode[], edges: WFEdge[]) => (get().autoLayout ? layoutNodes(nodes, edges) : nodes);
+
+      const removeNodeFrom = (wf: Workflow, nodeId: string): Snapshot => {
+        const node = wf.nodes.find((n) => n.id === nodeId);
+        if (!node || isTrigger(node.data.kind)) return { nodes: wf.nodes, edges: wf.edges };
+        const incoming = wf.edges.filter((e) => e.target === nodeId);
+        const out = outgoing(wf.edges, nodeId);
+        let edges = wf.edges.filter((e) => e.source !== nodeId && e.target !== nodeId);
+        // Keep the chain intact: A → X → B becomes A → B when X has a single continuation.
+        if (out.length === 1) {
+          for (const inc of incoming) edges = [...edges, makeEdge(inc.source, inc.sourceHandle, out[0].target)];
+        }
+        const nodes = wf.nodes.filter((n) => n.id !== nodeId);
+        return { nodes: relayout(nodes, edges), edges };
+      };
+
+      return {
+        workflows: [],
+        activeId: null,
+        autoLayout: true,
+        history: {},
+        highlight: null,
+
+        setActive: (id) => set({ activeId: id, highlight: null }),
+
+        createWorkflow: (name, trigger) => {
+          const t = makeNode(trigger, { x: 0, y: 0 });
+          const wf: Workflow = {
+            id: newId('wf'),
+            name,
+            description: '',
+            enabled: true,
+            nodes: [t],
+            edges: [],
+            createdAt: now(),
+            updatedAt: now(),
+          };
+          set((s) => ({ workflows: [...s.workflows, wf], activeId: wf.id, highlight: null }));
+          return wf.id;
+        },
+
+        addWorkflow: (wf) => {
+          const fresh = remapIds(wf);
+          set((s) => ({ workflows: [...s.workflows, fresh], activeId: fresh.id, highlight: null }));
+          return fresh.id;
+        },
+
+        renameWorkflow: (id, name) =>
+          set((s) => ({ workflows: s.workflows.map((w) => (w.id === id ? { ...w, name, updatedAt: now() } : w)) })),
+        setDescription: (id, description) =>
+          set((s) => ({ workflows: s.workflows.map((w) => (w.id === id ? { ...w, description, updatedAt: now() } : w)) })),
+        setEnabled: (id, enabled) =>
+          set((s) => ({ workflows: s.workflows.map((w) => (w.id === id ? { ...w, enabled, updatedAt: now() } : w)) })),
+
+        duplicateWorkflow: (id) => {
+          const wf = get().workflows.find((w) => w.id === id);
+          if (!wf) return null;
+          return get().addWorkflow({ ...wf, name: `${wf.name} (copy)` });
+        },
+
+        deleteWorkflow: (id) =>
+          set((s) => {
+            const workflows = s.workflows.filter((w) => w.id !== id);
+            const { [id]: _removed, ...history } = s.history;
+            return {
+              workflows,
+              history,
+              activeId: s.activeId === id ? (workflows[0]?.id ?? null) : s.activeId,
+              highlight: null,
+            };
+          }),
+
+        addStateMachine: (workflowId, sm) => {
+          const id = newId('sm');
+          set((s) => ({
+            workflows: s.workflows.map((w) =>
+              w.id === workflowId
+                ? { ...w, stateMachines: [...(w.stateMachines || []), { ...sm, id }], updatedAt: now() }
+                : w
+            ),
+          }));
+          return id;
+        },
+
+        updateStateMachine: (workflowId, smId, patch) =>
+          set((s) => ({
+            workflows: s.workflows.map((w) =>
+              w.id === workflowId
+                ? {
+                    ...w,
+                    stateMachines: (w.stateMachines || []).map((sm) => (sm.id === smId ? { ...sm, ...patch } : sm)),
+                    updatedAt: now(),
+                  }
+                : w
+            ),
+          })),
+
+        deleteStateMachine: (workflowId, smId) =>
+          set((s) => ({
+            workflows: s.workflows.map((w) =>
+              w.id === workflowId
+                ? { ...w, stateMachines: (w.stateMachines || []).filter((sm) => sm.id !== smId), updatedAt: now() }
+                : w
+            ),
+          })),
+
+        setBackgroundJob: (workflowId, config) =>
+          set((s) => ({
+            workflows: s.workflows.map((w) =>
+              w.id === workflowId ? { ...w, backgroundJob: config, updatedAt: now() } : w
+            ),
+          })),
+
+        onNodesChange: (changes) => {
+          const removals = changes.filter((c) => c.type === 'remove');
+          if (removals.length) {
+            get().snapshot();
+            mutate((wf) => {
+              let cur: Snapshot = { nodes: wf.nodes, edges: wf.edges };
+              for (const r of removals) cur = removeNodeFrom({ ...wf, ...cur }, r.id);
+              return cur;
+            });
+          }
+          const rest = changes.filter((c) => c.type !== 'remove');
+          if (rest.length) mutate((wf) => ({ nodes: applyNodeChanges(rest, wf.nodes as never) as unknown as WFNode[] }));
+        },
+
+        onEdgesChange: (changes) => {
+          if (changes.some((c) => c.type === 'remove')) get().snapshot();
+          mutate((wf) => ({ edges: applyEdgeChanges(changes, wf.edges as never) as unknown as WFEdge[] }));
+        },
+
+        connect: (c) => {
+          const wf = active();
+          if (!canConnect(wf, c) || !c.sourceHandle) return;
+          get().snapshot();
+          mutate((w) => {
+            // One edge per output handle: reconnecting replaces the previous edge.
+            const edges = w.edges.filter((e) => !(e.source === c.source && e.sourceHandle === c.sourceHandle));
+            const next = [...edges, makeEdge(c.source!, c.sourceHandle!, c.target!)];
+            return { edges: next, nodes: relayout(w.nodes, next) };
+          });
+        },
+
+        addStep: (kind, target) => {
+          const wf = active();
+          if (!wf || isTrigger(kind)) return null;
+          get().snapshot();
+          const def = getNodeDef(kind);
+          const firstOut = def.outputs[0]?.id;
+          let nodes = wf.nodes.map((n) => (n.selected ? { ...n, selected: false } : n));
+          let edges = [...wf.edges];
+          const node = makeNode(kind);
+          node.selected = true;
+
+          let after = target.after;
+          let continueTo: string | undefined;
+          if (target.edgeId) {
+            const e = edges.find((x) => x.id === target.edgeId);
+            if (e) {
+              after = { nodeId: e.source, handle: e.sourceHandle };
+              continueTo = e.target;
+              edges = edges.filter((x) => x.id !== e.id);
+            }
+          }
+          if (after) {
+            const existing = outgoing(edges, after.nodeId, after.handle)[0];
+            if (existing) {
+              continueTo = existing.target;
+              edges = edges.filter((x) => x.id !== existing.id);
+            }
+            const parent = nodes.find((n) => n.id === after!.nodeId);
+            const parentDef = parent && getNodeDef(parent.data.kind);
+            const idx = parentDef ? parentDef.outputs.findIndex((o) => o.id === after!.handle) : 0;
+            const spread = parentDef && parentDef.outputs.length > 1 ? (idx === 0 ? -170 : 170) : 0;
+            node.position = parent ? { x: parent.position.x + spread, y: parent.position.y + NODE_H + 72 } : { x: 0, y: 0 };
+            edges.push(makeEdge(after.nodeId, after.handle, node.id));
+            if (continueTo && firstOut) edges.push(makeEdge(node.id, firstOut, continueTo));
+          } else if (target.position) {
+            node.position = target.position;
+          }
+          nodes = [...nodes, node];
+          const connected = !!after;
+          set({
+            workflows: get().workflows.map((w) =>
+              w.id === wf.id ? { ...w, nodes: connected ? relayout(nodes, edges) : nodes, edges, updatedAt: now() } : w,
+            ),
+          });
+          return node.id;
+        },
+
+        deleteNode: (nodeId) => {
+          get().snapshot();
+          mutate((wf) => removeNodeFrom(wf, nodeId));
+        },
+
+        selectNode: (nodeId) =>
+          mutate((wf) => ({
+            nodes: wf.nodes.map((n) => ({ ...n, selected: n.id === nodeId })),
+            edges: wf.edges.map((e) => (e.selected ? { ...e, selected: false } : e)),
+          })),
+
+        updateConfig: (nodeId, patch) => {
+          get().snapshot(`cfg:${nodeId}:${Object.keys(patch).join(',')}`);
+          mutate((wf) => ({
+            nodes: wf.nodes.map((n) =>
+              n.id === nodeId ? { ...n, data: { ...n.data, config: { ...n.data.config, ...patch } } } : n,
+            ),
+          }));
+        },
+
+        updateTitle: (nodeId, title) => {
+          get().snapshot(`title:${nodeId}`);
+          mutate((wf) => ({ nodes: wf.nodes.map((n) => (n.id === nodeId ? { ...n, data: { ...n.data, title } } : n)) }));
+        },
+
+        changeTrigger: (kind) => {
+          if (!isTrigger(kind)) return;
+          get().snapshot();
+          mutate((wf) => ({
+            nodes: wf.nodes.map((n) =>
+              isTrigger(n.data.kind)
+                ? { ...n, data: { kind, title: getNodeDef(kind).label, config: getNodeDef(kind).defaults() } }
+                : n,
+            ),
+          }));
+        },
+
+        snapshot: (coalesceKey) => {
+          const wf = active();
+          if (!wf) return;
+          const h = get().history[wf.id] ?? { past: [], future: [] };
+          const t = Date.now();
+          // Typing in one field creates a single undo step instead of one per keystroke.
+          if (coalesceKey && h.lastKey === coalesceKey && h.lastAt && t - h.lastAt < 1200) {
+            set({ history: { ...get().history, [wf.id]: { ...h, lastAt: t } } });
+            return;
+          }
+          const past = [...h.past, clone({ nodes: wf.nodes, edges: wf.edges })].slice(-50);
+          set({ history: { ...get().history, [wf.id]: { past, future: [], lastKey: coalesceKey, lastAt: t } } });
+        },
+
+        undo: () => {
+          const wf = active();
+          if (!wf) return;
+          const h = get().history[wf.id];
+          if (!h?.past.length) return;
+          const prev = h.past[h.past.length - 1];
+          set({
+            history: {
+              ...get().history,
+              [wf.id]: { past: h.past.slice(0, -1), future: [clone({ nodes: wf.nodes, edges: wf.edges }), ...h.future] },
+            },
+          });
+          mutate(() => prev);
+        },
+
+        redo: () => {
+          const wf = active();
+          if (!wf) return;
+          const h = get().history[wf.id];
+          if (!h?.future.length) return;
+          const next = h.future[0];
+          set({
+            history: {
+              ...get().history,
+              [wf.id]: { past: [...h.past, clone({ nodes: wf.nodes, edges: wf.edges })], future: h.future.slice(1) },
+            },
+          });
+          mutate(() => next);
+        },
+
+        tidy: () => {
+          get().snapshot();
+          mutate((wf) => ({ nodes: layoutNodes(wf.nodes, wf.edges) }));
+        },
+
+        setAutoLayout: (v) => set({ autoLayout: v }),
+        setHighlight: (h) => set({ highlight: h }),
+      };
+    },
+    {
+      name: 'scaffy-workflows',
+      version: 3,
+      storage: createJSONStorage(() => localStorage),
+      skipHydration: true,
+      partialize: (s) => ({
+        workflows: s.workflows.map((w) => ({
+          ...w,
+          nodes: w.nodes.map(({ selected: _s, ...n }) => n as WFNode),
+          edges: w.edges.map(({ selected: _s, ...e }) => e as WFEdge),
+        })),
+        activeId: s.activeId,
+        autoLayout: s.autoLayout,
+      }),
+      migrate: (persisted: unknown, version: number) => {
+        // v1 builds never persisted anything, so there is nothing to carry forward.
+        if (version === 0 || version === 1) {
+          return { workflows: [], activeId: null, autoLayout: true } as never;
+        }
+        // v2 -> v3 added state machines and background jobs. Existing workflows are upgraded in
+        // place rather than discarded, so a version bump never costs the user their work.
+        if (version === 2) {
+          const state = persisted as {
+            workflows?: Partial<Workflow>[];
+            activeId: string | null;
+            autoLayout: boolean;
+          };
+          return {
+            ...state,
+            workflows: (state.workflows ?? []).map((w) => ({
+              ...w,
+              stateMachines: w.stateMachines ?? [],
+              backgroundJob: w.backgroundJob,
+            })),
+          } as never;
+        }
+        return persisted as never;
+      },
+    },
+  ),
+);
+
+export const useActiveWorkflow = () =>
+  useWorkflowStore((s) => s.workflows.find((w) => w.id === s.activeId));
+
+export default useWorkflowStore;

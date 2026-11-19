@@ -1,0 +1,392 @@
+import type { NodeConfig, WFNode, Workflow } from './model';
+import { getNodeDef } from './nodeDefs';
+import { aggregate, compare, evalJson, evalTemplate, math, stringify, type Ctx } from './expressions';
+import { outgoing, triggerOf, type ErdEntity } from './graph';
+
+export type Row = Record<string, unknown>;
+export type MockDb = Record<string, Row[]>;
+
+export interface SimInput {
+  input?: unknown;
+  record?: Row | null;
+  db: MockDb;
+  http: { status: number; body: unknown };
+  clock?: () => Date;
+}
+
+export interface SimStep {
+  nodeId: string;
+  title: string;
+  status: 'ok' | 'error';
+  detail: string;
+  branch?: string;
+  output?: { name: string; value: unknown };
+}
+
+export interface SimResult {
+  status: 'success' | 'error';
+  message: string;
+  result: unknown;
+  steps: SimStep[];
+  visited: string[];
+  edges: string[];
+  failedNodeId: string | null;
+  db: MockDb;
+  sideEffects: { kind: 'email' | 'http'; summary: string; payload: unknown }[];
+}
+
+class StopSignal {
+  constructor(
+    public outcome: 'success' | 'error',
+    public message: string,
+    public result: unknown,
+  ) {}
+}
+class StepError extends Error {}
+
+const MAX_STEPS = 1000;
+
+export function pkOf(entities: ErdEntity[], entity?: string): string {
+  return entities.find((e) => e.name === entity)?.attributes.find((a) => a.primaryKey)?.name ?? 'id';
+}
+
+/** Convert a value the way the generated Java code converts into entity field types. */
+export function coerce(value: unknown, type: string | undefined, enumValues?: string[]): unknown {
+  if (value == null || value === '') return value === '' && type && type !== 'String' ? null : value;
+  switch (type) {
+    case 'Integer':
+    case 'Long': {
+      const n = Number(value);
+      if (!Number.isFinite(n) || !Number.isInteger(n)) throw new StepError(`"${stringify(value)}" is not a whole number`);
+      return n;
+    }
+    case 'BigDecimal':
+    case 'Double': {
+      const n = Number(value);
+      if (!Number.isFinite(n)) throw new StepError(`"${stringify(value)}" is not a number`);
+      return n;
+    }
+    case 'Boolean':
+      if (value === true || value === 'true') return true;
+      if (value === false || value === 'false') return false;
+      throw new StepError(`"${stringify(value)}" is not true/false`);
+    case 'Enum': {
+      const s = stringify(value);
+      if (enumValues?.length && !enumValues.includes(s)) throw new StepError(`"${s}" is not one of ${enumValues.join(', ')}`);
+      return s;
+    }
+    case 'LocalDate':
+    case 'LocalDateTime':
+    case 'UUID':
+    case 'String':
+      return typeof value === 'object' ? JSON.stringify(value) : String(value);
+    default:
+      return value;
+  }
+}
+
+export function simulate(wf: Workflow, entities: ErdEntity[], inp: SimInput): SimResult {
+  const db: MockDb = JSON.parse(JSON.stringify(inp.db || {}));
+  const ctx: Ctx = {};
+  const steps: SimStep[] = [];
+  const visited: string[] = [];
+  const edges: string[] = [];
+  const sideEffects: SimResult['sideEffects'] = [];
+  const byId = new Map(wf.nodes.map((n) => [n.id, n]));
+  const ev = (t?: string) => evalTemplate(t, ctx, inp.clock);
+  const entityOf = (name?: string) => entities.find((e) => e.name === name);
+  let count = 0;
+  let current: WFNode | null = null;
+
+  const table = (entity?: string) => {
+    if (!entity) throw new StepError('No entity selected');
+    if (!entityOf(entity)) throw new StepError(`Entity ${entity} is not in the ERD`);
+    return (db[entity] ||= []);
+  };
+  const findRow = (entity: string | undefined, target: unknown): Row | undefined => {
+    if (!target || typeof target !== 'object') throw new StepError('The record to change is empty or not a record');
+    const pk = pkOf(entities, entity);
+    const id = (target as Row)[pk];
+    return table(entity).find((r) => compare(r[pk], 'eq', id));
+  };
+  const applyFields = (entity: string | undefined, row: Row, fields: NodeConfig['fields']) => {
+    const ent = entityOf(entity);
+    for (const f of fields || []) {
+      const attr = ent?.attributes.find((a) => a.name === f.name);
+      row[f.name] = coerce(ev(f.value), attr?.type, attr?.enumValues);
+    }
+  };
+
+  const follow = (node: WFNode, handle: string) => {
+    const e = outgoing(wf.edges, node.id, handle)[0];
+    if (!e) return;
+    edges.push(e.id);
+    run(e.target);
+  };
+
+  const record = (node: WFNode, detail: string, extra: Partial<SimStep> = {}) =>
+    steps.push({ nodeId: node.id, title: node.data.title, status: 'ok', detail, ...extra });
+
+  function run(nodeId: string) {
+    const node = byId.get(nodeId);
+    if (!node) return;
+    if (++count > MAX_STEPS) throw new StepError(`Stopped after ${MAX_STEPS} steps`);
+    current = node;
+    visited.push(node.id);
+    const c = node.data.config;
+    const out = (name: string | undefined, value: unknown) => {
+      if (name) ctx[name] = value;
+      return name ? { name, value } : undefined;
+    };
+
+    switch (node.data.kind) {
+      case 'trigger.manual':
+      case 'trigger.webhook':
+        ctx.input = inp.input ?? {};
+        record(node, `Received request body`, { output: { name: 'input', value: ctx.input } });
+        return follow(node, 'next');
+      case 'trigger.schedule':
+        record(node, 'Schedule fired');
+        return follow(node, 'next');
+      case 'trigger.entity': {
+        const tableRows = db[c.entity || ''] || [];
+        const pk = pkOf(entities, c.entity);
+        const rec = inp.record ?? {};
+        // Use the database row when it exists so updates are visible to later lookups.
+        ctx.record = tableRows.find((r) => compare(r[pk], 'eq', (rec as Row)[pk])) ?? rec;
+        record(node, `${c.entity} ${c.event || 'created'}`, { output: { name: 'record', value: ctx.record } });
+        return follow(node, 'next');
+      }
+      case 'data.find': {
+        const rows = table(c.entity);
+        let value: unknown;
+        if (c.mode === 'byId') {
+          const id = ev(c.id);
+          const pk = pkOf(entities, c.entity);
+          value = rows.find((r) => compare(r[pk], 'eq', id)) ?? null;
+        } else {
+          let list = rows.filter((r) => (c.filters || []).every((f) => compare(r[f.field], f.op, ev(f.value))));
+          if (c.sortField) {
+            const dir = c.sortDir === 'desc' ? -1 : 1;
+            list = [...list].sort((a, b) =>
+              compare(a[c.sortField!], 'lt', b[c.sortField!]) ? -dir : compare(a[c.sortField!], 'gt', b[c.sortField!]) ? dir : 0,
+            );
+          }
+          if (c.mode === 'first') value = list[0] ?? null;
+          else value = c.limit ? list.slice(0, c.limit) : list;
+        }
+        const n = Array.isArray(value) ? `${value.length} ${c.entity} record(s)` : value ? `1 ${c.entity}` : `no ${c.entity}`;
+        record(node, `Found ${n}`, { output: out(c.output, value) });
+        return follow(node, 'next');
+      }
+      case 'data.create': {
+        const ent = entityOf(c.entity);
+        const rows = table(c.entity);
+        const row: Row = {};
+        const pkAttr = ent?.attributes.find((a) => a.primaryKey);
+        if (pkAttr) {
+          row[pkAttr.name] =
+            pkAttr.type === 'UUID'
+              ? crypto.randomUUID()
+              : rows.reduce((m, r) => Math.max(m, Number(r[pkAttr.name]) || 0), 0) + 1;
+        }
+        applyFields(c.entity, row, (c.fields || []).filter((f) => f.name !== pkAttr?.name));
+        rows.push(row);
+        record(node, `Inserted ${c.entity} #${stringify(pkAttr ? row[pkAttr.name] : '')}`, { output: out(c.output, row) });
+        return follow(node, 'next');
+      }
+      case 'data.update': {
+        const target = ev(c.target);
+        const row = findRow(c.entity, target);
+        if (!row) throw new StepError(`${c.entity} not found in the database`);
+        applyFields(c.entity, row, c.fields);
+        if (target !== row) Object.assign(target as Row, row);
+        record(node, `Updated ${c.entity}: ${(c.fields || []).map((f) => `${f.name} = ${stringify(row[f.name])}`).join(', ')}`);
+        return follow(node, 'next');
+      }
+      case 'data.delete': {
+        const target = ev(c.target);
+        const row = findRow(c.entity, target);
+        if (!row) throw new StepError(`${c.entity} not found in the database`);
+        db[c.entity!] = table(c.entity).filter((r) => r !== row);
+        record(node, `Deleted ${c.entity}`);
+        return follow(node, 'next');
+      }
+      case 'logic.if': {
+        const results = (c.conditions || []).map((x) => compare(ev(x.left), x.op, ev(x.right)));
+        const pass = c.match === 'any' ? results.some(Boolean) : results.length > 0 && results.every(Boolean);
+        const detail = (c.conditions || [])
+          .map((x, i) => `${stringify(ev(x.left)) || '∅'} ${x.op} ${stringify(ev(x.right)) || '∅'} → ${results[i]}`)
+          .join('; ');
+        record(node, detail, { branch: pass ? 'Yes' : 'No' });
+        return follow(node, pass ? 'true' : 'false');
+      }
+      case 'logic.set': {
+        const vals: string[] = [];
+        for (const a of c.assignments || []) {
+          ctx[a.name] = ev(a.value);
+          vals.push(`${a.name} = ${stringify(ctx[a.name])}`);
+        }
+        record(node, vals.join(', ') || 'Nothing set');
+        return follow(node, 'next');
+      }
+      case 'logic.math': {
+        let v: number;
+        try {
+          v = math(ev(c.left), c.op || '*', ev(c.right));
+        } catch (e) {
+          throw new StepError((e as Error).message);
+        }
+        record(node, `${c.output} = ${v}`, { output: out(c.output, v) });
+        return follow(node, 'next');
+      }
+      case 'logic.aggregate': {
+        let v: number | null;
+        try {
+          v = aggregate(ev(c.source), c.aggOp || 'count', c.aggOp === 'count' ? undefined : c.field);
+        } catch (e) {
+          throw new StepError((e as Error).message);
+        }
+        record(node, `${c.output} = ${stringify(v) || 'empty'}`, { output: out(c.output, v) });
+        return follow(node, 'next');
+      }
+      case 'control.forEach': {
+        const list = ev(c.list);
+        if (!Array.isArray(list)) throw new StepError(`${c.list} is not a list`);
+        record(node, `Looping over ${list.length} item(s)`);
+        const eachEdge = outgoing(wf.edges, node.id, 'each')[0];
+        for (const item of [...list]) {
+          ctx[c.itemVar || 'item'] = item;
+          if (eachEdge) {
+            edges.push(eachEdge.id);
+            run(eachEdge.target);
+          }
+        }
+        delete ctx[c.itemVar || 'item'];
+        current = node;
+        return follow(node, 'done');
+      }
+      case 'control.stop':
+        throw new StopSignal(c.outcome === 'error' ? 'error' : 'success', stringify(ev(c.message)), c.result ? ev(c.result) : null);
+      case 'http.request': {
+        const url = stringify(ev(c.url));
+        let body: unknown = null;
+        if (c.body && c.method !== 'GET' && c.method !== 'DELETE') {
+          const text = evalJson(c.body, ctx, inp.clock);
+          try {
+            body = JSON.parse(text);
+          } catch {
+            throw new StepError(`JSON body is not valid JSON after filling in variables: ${text.slice(0, 120)}`);
+          }
+        }
+        sideEffects.push({ kind: 'http', summary: `${c.method} ${url}`, payload: body });
+        const ok = inp.http.status >= 200 && inp.http.status < 300;
+        const response = { status: inp.http.status, body: ok ? inp.http.body : null };
+        record(node, `${c.method} ${url} → ${inp.http.status} (simulated, not sent)`, {
+          branch: ok ? 'Success' : 'Failed',
+          output: out(c.output, response),
+        });
+        return follow(node, ok ? 'ok' : 'failed');
+      }
+      case 'notify.email': {
+        const email = { to: stringify(ev(c.to)), subject: stringify(ev(c.subject)), body: stringify(ev(c.body)) };
+        if (!email.to) throw new StepError('Recipient is empty');
+        sideEffects.push({ kind: 'email', summary: `To ${email.to}: ${email.subject}`, payload: email });
+        record(node, `Email to ${email.to} (simulated, not sent)`);
+        return follow(node, 'next');
+      }
+      case 'state.transition': {
+        const sm = (wf.stateMachines || []).find((m) => m.id === c.stateMachineId);
+        if (!sm) throw new StepError('State machine not configured');
+        const target = ev(c.target);
+        const row = findRow(sm.entity, target);
+        if (!row) throw new StepError(`${sm.entity} not found in the database`);
+        const currentState = stringify(row[sm.field]);
+        const toState = stringify(ev(c.toState));
+        const allowed = sm.transitions.some((t) => t.from === currentState && t.to === toState) || currentState === toState;
+        if (allowed) {
+          row[sm.field] = toState;
+          if (target !== row) (target as Row)[sm.field] = toState;
+          record(node, `${sm.entity}.${sm.field}: ${currentState} → ${toState}`, { branch: 'Success' });
+          return follow(node, 'ok');
+        } else {
+          record(node, `Cannot transition from ${currentState} to ${toState}`, { status: 'error', branch: 'Not allowed' });
+          return follow(node, 'failed');
+        }
+      }
+    }
+  }
+
+  const trigger = triggerOf(wf);
+  const base = { steps, visited, edges, db, sideEffects };
+  if (!trigger) return { ...base, status: 'error', message: 'No trigger', result: null, failedNodeId: null };
+  try {
+    run(trigger.id);
+    return { ...base, status: 'success', message: 'Workflow finished', result: null, failedNodeId: null };
+  } catch (e) {
+    if (e instanceof StopSignal) {
+      const node = current as WFNode | null;
+      if (node) record(node, `${e.outcome === 'error' ? 'Stopped with error' : 'Finished'}${e.message ? ': ' + e.message : ''}`, e.outcome === 'error' ? { status: 'error' } : {});
+      return {
+        ...base,
+        status: e.outcome,
+        message: e.message || (e.outcome === 'error' ? 'Stopped with error' : 'Workflow finished'),
+        result: e.result,
+        failedNodeId: e.outcome === 'error' ? node?.id ?? null : null,
+      };
+    }
+    const node = current as WFNode | null;
+    const msg = e instanceof Error ? e.message : String(e);
+    if (node) steps.push({ nodeId: node.id, title: node.data.title, status: 'error', detail: msg });
+    return { ...base, status: 'error', message: msg, result: null, failedNodeId: node?.id ?? null };
+  }
+}
+
+// ───────────────────────── Sample data ─────────────────────────
+
+const SAMPLE_WORDS = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo'];
+
+export function sampleValue(attr: { name: string; type: string; enumValues?: string[] }, i: number): unknown {
+  const n = attr.name.toLowerCase();
+  switch (attr.type) {
+    case 'Integer':
+    case 'Long':
+      return n.includes('stock') || n.includes('quantity') ? [5, 0, 12][i % 3] : i + 1;
+    case 'BigDecimal':
+    case 'Double':
+      return [49.99, 120, 15.5][i % 3];
+    case 'Boolean':
+      return i % 2 === 0;
+    case 'Enum':
+      return attr.enumValues?.[i % Math.max(1, attr.enumValues.length)] ?? 'VALUE';
+    case 'LocalDateTime': {
+      const d = new Date(Date.now() - [1, 40, 3][i % 3] * 86400000);
+      return d.toISOString().slice(0, 19);
+    }
+    case 'LocalDate':
+      return new Date(Date.now() - i * 86400000).toISOString().slice(0, 10);
+    case 'UUID':
+      return `00000000-0000-4000-8000-00000000000${i + 1}`;
+    default:
+      if (n.includes('email')) return `user${i + 1}@example.com`;
+      if (n.includes('phone')) return `+1555000${i + 1}`;
+      if (n.includes('url')) return `https://example.com/${i + 1}`;
+      return `${SAMPLE_WORDS[i % SAMPLE_WORDS.length]} ${attr.name}`;
+  }
+}
+
+export function sampleRows(entity: ErdEntity, count = 3): Row[] {
+  return Array.from({ length: count }, (_, i) =>
+    Object.fromEntries(entity.attributes.map((a) => [a.name, sampleValue(a, i)])),
+  );
+}
+
+/** Entities touched by a workflow, used to prefill the mock database. */
+export function entitiesUsed(wf: Workflow): string[] {
+  const names = new Set<string>();
+  for (const n of wf.nodes) {
+    const def = getNodeDef(n.data.kind);
+    if (def.fields.some((f) => f.type === 'entity') && n.data.config.entity) names.add(n.data.config.entity);
+  }
+  return [...names];
+}

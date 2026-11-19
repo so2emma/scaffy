@@ -21,6 +21,7 @@ public class DiagramDto {
     private boolean flywayMigration;
     private String targetFramework;
     private Map<String, Boolean> enabledFeatures;
+    private WorkflowIntegrationSpec workflowIntegration;
 
     // Manual constructor for backward compatibility in tests
     public DiagramDto(String projectName, String basePackage, List<EntityDto> entities, List<RelationshipDto> relationships) {

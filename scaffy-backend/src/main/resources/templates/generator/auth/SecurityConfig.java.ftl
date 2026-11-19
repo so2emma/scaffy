@@ -59,6 +59,26 @@ public class SecurityConfig {
                 .requestMatchers("/swagger-ui/**", "/v3/api-docs/**", "/swagger-ui.html").permitAll()
                 // Admin-only endpoints
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")
+<#if workflowBackgroundJobs?? && workflowBackgroundJobs>
+                // Background workflow job management - ADMIN only
+                .requestMatchers("/api/workflow-jobs/**").hasRole("ADMIN")
+</#if>
+<#if workflowSecretWebhookPaths?? && workflowSecretWebhookPaths?has_content>
+                // Secret-verified workflow webhooks (authenticated via X-Webhook-Secret in controller)
+<#list workflowSecretWebhookPaths as webhookPath>
+                .requestMatchers("${webhookPath}").permitAll()
+</#list>
+</#if>
+<#if workflowPublicWebhookPaths?? && workflowPublicWebhookPaths?has_content>
+                // Public workflow webhooks (configure an X-Webhook-Secret before production)
+<#list workflowPublicWebhookPaths as webhookPath>
+                .requestMatchers("${webhookPath}").permitAll()
+</#list>
+</#if>
+<#if hasWorkflowApis?? && hasWorkflowApis>
+                // Workflow API triggers - require JWT authentication
+                .requestMatchers("/api/workflows/**").authenticated()
+</#if>
                 // Entity CRUD endpoints - require authentication (USER or ADMIN)
 <#list entityApiPaths as path>
                 .requestMatchers("${path}").authenticated()

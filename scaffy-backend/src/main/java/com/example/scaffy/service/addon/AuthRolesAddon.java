@@ -2,6 +2,7 @@ package com.example.scaffy.service.addon;
 
 import com.example.scaffy.model.DiagramDto;
 import com.example.scaffy.model.FeatureDescriptor;
+import com.example.scaffy.model.WorkflowIntegrationSpec;
 import com.example.scaffy.service.GenContext;
 import com.example.scaffy.service.GeneratorAddon;
 import org.springframework.stereotype.Component;
@@ -134,8 +135,31 @@ public class AuthRolesAddon implements GeneratorAddon {
                 .map(e -> "/api/" + toKebabCase(e.getName()) + "/**")
                 .toList();
         model.put("entityApiPaths", entityPaths);
+
+        WorkflowIntegrationSpec wf = ctx.diagram().getWorkflowIntegration();
+        boolean workflowBackgroundJobs = (wf != null && wf.isBackgroundJobsEnabled())
+                || ctx.feature("backgroundJobs");
+        boolean hasWorkflowApis = wf != null && wf.getApiPaths() != null && !wf.getApiPaths().isEmpty();
+        List<String> secretWebhookPaths = wf != null && wf.getSecretWebhookPaths() != null
+                ? wf.getSecretWebhookPaths().stream().map(this::sanitizeRoutePath).filter(p -> !p.isEmpty()).distinct().toList()
+                : List.of();
+        List<String> publicWebhookPaths = wf != null && wf.getPublicWebhookPaths() != null
+                ? wf.getPublicWebhookPaths().stream().map(this::sanitizeRoutePath).filter(p -> !p.isEmpty()).distinct().toList()
+                : List.of();
+
+        model.put("workflowBackgroundJobs", workflowBackgroundJobs);
+        model.put("hasWorkflowApis", hasWorkflowApis);
+        model.put("workflowSecretWebhookPaths", secretWebhookPaths);
+        model.put("workflowPublicWebhookPaths", publicWebhookPaths);
         
         return model;
+    }
+
+    private String sanitizeRoutePath(String raw) {
+        if (raw == null) return "";
+        String cleaned = raw.trim().replace("\"", "").replace("\\", "");
+        if (cleaned.isEmpty()) return "";
+        return cleaned.startsWith("/") ? cleaned : "/" + cleaned;
     }
 
     private String toKebabCase(String str) {

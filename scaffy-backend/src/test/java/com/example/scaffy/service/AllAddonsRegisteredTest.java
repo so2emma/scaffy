@@ -29,6 +29,7 @@ public class AllAddonsRegisteredTest {
     private SpringBootCodeGenerator generatorWithAllAddons() {
         List<GeneratorAddon> allAddons = List.of(
                 new AuthRolesAddon(),
+                new WorkflowIntegrationAddon(),
                 new AdminPanelAddon(),
                 new SafeRegenerationAddon(),
                 new ProdProfilesAddon(),

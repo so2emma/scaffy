@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import Editor, { DiffEditor } from '@monaco-editor/react';
 import { useDiagramStore } from '../store/useDiagramStore';
 import useWorkflowStore, { collectStateMachines } from '../store/useWorkflowStore';
-import { generateWorkflowsSpring } from '../workflow/codegen/springBoot';
+import { buildWorkflowIntegrationSpec, generateWorkflowsSpring } from '../workflow/codegen/springBoot';
 import { API_BASE, downloadProject, erdEntitiesFromGraph } from '../workflow/codegen/download';
 import { downloadBlob, projectFolder, workflowOnlyZip } from '../workflow/codegen/package';
 import { useToast } from '../hooks/useToast';
@@ -591,10 +591,18 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
     setError(null);
     try {
       const schema = getDiagramSchema();
+      const workflowIntegration =
+        targetFramework === 'SPRING_BOOT' && workflows.length > 0
+          ? buildWorkflowIntegrationSpec(workflows, erdEntitiesFromGraph(nodes, edges), {
+              features: enabledFeatures,
+              sharedStateMachines,
+            })
+          : undefined;
+      const payload = workflowIntegration?.hasWorkflows ? { ...schema, workflowIntegration } : schema;
       const response = await fetch(`${API_BASE}/api/scaffold/preview/all`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(schema),
+        body: JSON.stringify(payload),
       });
 
       if (response.ok) {
@@ -609,7 +617,7 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
     } finally {
       setIsLoading(false);
     }
-  }, [getDiagramSchema, nodes.length]);
+  }, [getDiagramSchema, nodes, edges, targetFramework, workflows, enabledFeatures, sharedStateMachines]);
 
   // Fetch Compare Framework Preview
   const fetchComparePreview = useCallback(async () => {
@@ -617,7 +625,18 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
     setIsCompareFetching(true);
     try {
       const schema = getDiagramSchema();
-      const schemaOverride = { ...schema, targetFramework: compareFramework };
+      const workflowIntegration =
+        compareFramework === 'SPRING_BOOT' && workflows.length > 0
+          ? buildWorkflowIntegrationSpec(workflows, erdEntitiesFromGraph(nodes, edges), {
+              features: enabledFeatures,
+              sharedStateMachines,
+            })
+          : undefined;
+      const schemaOverride = {
+        ...schema,
+        targetFramework: compareFramework,
+        ...(workflowIntegration?.hasWorkflows ? { workflowIntegration } : {}),
+      };
       const response = await fetch(`${API_BASE}/api/scaffold/preview/all`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

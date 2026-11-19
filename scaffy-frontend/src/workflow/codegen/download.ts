@@ -3,7 +3,12 @@ import type { EntityNode, RelationshipConfig } from '../../store/useDiagramStore
 import { useDiagramStore } from '../../store/useDiagramStore';
 import useWorkflowStore, { collectStateMachines } from '../../store/useWorkflowStore';
 import type { ErdEntity, ErdRelation } from '../graph';
-import { generateWorkflowsSpring, type GeneratedWorkflows } from './springBoot';
+import {
+  buildWorkflowIntegrationSpec,
+  generateWorkflowsSpring,
+  type GeneratedWorkflows,
+  type WorkflowIntegrationSpec,
+} from './springBoot';
 import { downloadBlob, mergeIntoProjectZip, projectFolder } from './package';
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
@@ -111,6 +116,19 @@ export function generateAllWorkflows(): GeneratedWorkflows | null {
   });
 }
 
+export function buildCurrentWorkflowIntegration(frameworkOverride?: string): WorkflowIntegrationSpec | undefined {
+  const { targetFramework, enabledFeatures, nodes, edges } = useDiagramStore.getState();
+  const fw = frameworkOverride ?? targetFramework;
+  const { workflows, stateMachines } = useWorkflowStore.getState();
+  if (fw !== 'SPRING_BOOT' || workflows.length === 0) return undefined;
+  const shared = collectStateMachines(workflows, stateMachines);
+  const spec = buildWorkflowIntegrationSpec(workflows, erdEntitiesFromGraph(nodes, edges), {
+    features: enabledFeatures,
+    sharedStateMachines: shared,
+  });
+  return spec.hasWorkflows ? spec : undefined;
+}
+
 export interface DownloadOutcome {
   workflowFiles: number;
   skipped: GeneratedWorkflows['skipped'];
@@ -125,11 +143,13 @@ export async function downloadProject(
 ): Promise<DownloadOutcome> {
   const diagram = useDiagramStore.getState();
   const schema = diagram.getDiagramSchema();
+  const workflowIntegration = buildCurrentWorkflowIntegration();
+  const payload = workflowIntegration ? { ...schema, workflowIntegration } : schema;
   const res = await fetch(`${API_BASE}/api/scaffold/generate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
-    body: JSON.stringify(schema),
+    body: JSON.stringify(payload),
   });
   if (!res.ok) throw new Error((await res.text()) || `Code generation failed (HTTP ${res.status})`);
   let blob = await res.blob();

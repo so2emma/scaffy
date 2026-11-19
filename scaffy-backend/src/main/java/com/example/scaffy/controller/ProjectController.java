@@ -65,6 +65,7 @@ public class ProjectController {
                 .name(req.getName())
                 .description(req.getDescription())
                 .diagramJson(req.getDiagramJson())
+                .workflowsJson(req.getWorkflowsJson())
                 .targetFramework(req.getTargetFramework())
                 .entityCount(req.getEntityCount() != null ? req.getEntityCount() : 0)
                 .lastAccessedAt(OffsetDateTime.now())
@@ -76,6 +77,7 @@ public class ProjectController {
                 .projectId(project.getId())
                 .versionNumber(1)
                 .diagramJson(req.getDiagramJson())
+                .workflowsJson(req.getWorkflowsJson())
                 .note(req.getVersionNote() != null ? req.getVersionNote() : "Initial save")
                 .build());
 
@@ -107,13 +109,14 @@ public class ProjectController {
         Project project = optProject.get();
 
         if (req.getDiagramJson() != null) {
-            // Snapshot current state as new version BEFORE overwriting
+            // Snapshot CURRENT state as new version BEFORE overwriting (fixes pre-existing bug)
             int nextVersion = versionRepository.findMaxVersionNumberByProjectId(id)
                     .orElse(0) + 1;
             versionRepository.save(ProjectVersion.builder()
                     .projectId(id)
                     .versionNumber(nextVersion)
-                    .diagramJson(req.getDiagramJson())
+                    .diagramJson(project.getDiagramJson())
+                    .workflowsJson(project.getWorkflowsJson())
                     .note(req.getVersionNote() != null ? req.getVersionNote() : "Auto-save")
                     .build());
 
@@ -124,6 +127,11 @@ public class ProjectController {
             }
 
             project.setDiagramJson(req.getDiagramJson());
+        }
+
+        // Only overwrite workflowsJson if the request supplies it (null means 'not sent', don't wipe)
+        if (req.getWorkflowsJson() != null) {
+            project.setWorkflowsJson(req.getWorkflowsJson());
         }
 
         if (req.getName() != null) project.setName(req.getName());
@@ -203,11 +211,13 @@ public class ProjectController {
         versionRepository.save(ProjectVersion.builder()
                 .projectId(id).versionNumber(nextVersion)
                 .diagramJson(project.getDiagramJson())
+                .workflowsJson(project.getWorkflowsJson())
                 .note("Before restore to v" + versionNumber)
                 .build());
 
-        // Apply the restored version
+        // Apply the restored version - restore BOTH diagram and workflows
         project.setDiagramJson(version.getDiagramJson());
+        project.setWorkflowsJson(version.getWorkflowsJson());
         project.setLastAccessedAt(OffsetDateTime.now());
         return ResponseEntity.ok(toSummary(projectRepository.save(project)));
     }

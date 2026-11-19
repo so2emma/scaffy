@@ -30,6 +30,9 @@ public class Project {
     @Column(name = "diagram_json", columnDefinition = "TEXT", nullable = false)
     private String diagramJson;
 
+    @Column(name = "workflows_json", columnDefinition = "TEXT")
+    private String workflowsJson;
+
     @Column(name = "target_framework")
     private String targetFramework;
 

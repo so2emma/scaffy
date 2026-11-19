@@ -27,6 +27,9 @@ public class ProjectVersion {
     @Column(name = "diagram_json", columnDefinition = "TEXT", nullable = false)
     private String diagramJson;
 
+    @Column(name = "workflows_json", columnDefinition = "TEXT")
+    private String workflowsJson;
+
     private String note;
 
     @Column(updatable = false)

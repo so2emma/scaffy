@@ -10,6 +10,7 @@ public class SaveProjectRequest {
     private String description;
     @NotBlank
     private String diagramJson;
+    private String workflowsJson;  // optional, null means client didn't send workflows
     private String targetFramework;
     private Integer entityCount;
     private String versionNote;  // optional note for the version being saved

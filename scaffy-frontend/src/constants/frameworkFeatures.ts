@@ -11,6 +11,12 @@ export const FRAMEWORK_FEATURES: Record<string, FeatureMeta[]> = {
     { id: 'flywayMigration', label: 'Flyway SQL Migrations', enabledByDefault: false },
     { id: 'lombok', label: 'Lombok Annotations', enabledByDefault: true },
     { id: 'dockerFile', label: 'Dockerfile + Compose + CI', enabledByDefault: false },
+    { id: 'authRoles', label: 'Auth + Roles (JWT)', enabledByDefault: false },
+    { id: 'adminPanel', label: 'Admin Panel', enabledByDefault: false },
+    { id: 'safeRegeneration', label: 'Safe Regeneration (keep custom code)', enabledByDefault: false },
+    { id: 'prodProfiles', label: 'Postgres / Prod Profiles', enabledByDefault: false },
+    { id: 'backgroundJobs', label: 'Background Jobs + State Machines', enabledByDefault: false },
+    { id: 'deployPipeline', label: 'CI/CD + One-Click Deploy', enabledByDefault: false },
   ],
   EXPRESS: [
     { id: 'jestTests', label: 'Jest Unit Tests', enabledByDefault: false },

@@ -399,7 +399,7 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
   const [error, setError] = useState<string | null>(null);
 
   // Drawer layout states
-  const [isMinimized, setIsMinimized] = useState<boolean>(true);
+  const [isMinimized, setIsMinimized] = useState<boolean>(false);
   const [drawerHeight, setDrawerHeight] = useState<number>(420);
   const [isResizingV, setIsResizingV] = useState<boolean>(false);
   const [treePanelWidth, setTreePanelWidth] = useState<number>(240);

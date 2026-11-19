@@ -71,7 +71,7 @@ export const ValidationErrors: React.FC<ValidationErrorsProps> = ({
         title="Schema passed validation with zero errors"
       >
         <CheckCircle2 size={13} aria-hidden="true" />
-        <span className="hidden xl:inline">Valid</span>
+        <span className="hidden @[900px]:inline">Valid</span>
       </div>
     );
   }

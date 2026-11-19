@@ -199,7 +199,7 @@ export const Canvas: React.FC<CanvasProps> = ({
   useEffect(() => {
     if (importVersion === 0 && layoutVersion === 0) return;
     const timer = setTimeout(() => {
-      fitView({ padding: 0.16, minZoom: 0.15, duration: 250 });
+      fitView({ padding: 0.16, minZoom: 0.15, maxZoom: 1.05, duration: 250 });
     }, 60);
     return () => clearTimeout(timer);
   }, [importVersion, layoutVersion, fitView]);
@@ -345,20 +345,20 @@ export const Canvas: React.FC<CanvasProps> = ({
   );
 
   return (
-    <div className="flex h-full w-full flex-col bg-canvas">
+    <div className="@container flex h-full w-full flex-col bg-canvas">
       {/* Live region for toolbar status announcements */}
       <p role="status" className="visually-hidden">
         {statusMessage}
       </p>
 
-      {/* Single-Row Docked Canvas Toolbar (zero overlap with nodes, minimap, or docked inspector) */}
+      {/* Single-Row Docked Canvas Toolbar (uses CSS Container Queries so all controls fit cleanly even when the Inspector opens) */}
       <div
         ref={toolbarRef}
         role="toolbar"
         aria-label="Diagram canvas toolbar"
         data-testid="canvas-toolbar"
         {...({ focusgroup: 'toolbar wrap' } as Record<string, string>)}
-        className="scroll-slim flex h-11 shrink-0 flex-nowrap items-center justify-between gap-2 overflow-x-auto border-b border-border bg-surface px-3"
+        className="scroll-slim flex h-11 shrink-0 flex-nowrap items-center justify-between gap-1.5 overflow-x-auto border-b border-border bg-surface px-2.5"
       >
         <div className="flex shrink-0 flex-nowrap items-center gap-1">
           {/* History */}
@@ -425,7 +425,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                 }`}
               >
                 <ArrowLeftRight size={12} aria-hidden="true" />
-                <span className="hidden 2xl:inline">LR</span>
+                <span className="hidden @[1140px]:inline">LR</span>
               </button>
               <button
                 type="button"
@@ -443,13 +443,13 @@ export const Canvas: React.FC<CanvasProps> = ({
                 }`}
               >
                 <ArrowDownUp size={12} aria-hidden="true" />
-                <span className="hidden 2xl:inline">TB</span>
+                <span className="hidden @[1140px]:inline">TB</span>
               </button>
             </div>
 
             <ToolbarButton
               onClick={() => {
-                fitView({ padding: 0.16, minZoom: 0.15, duration: 250 });
+                fitView({ padding: 0.16, minZoom: 0.15, maxZoom: 1.05, duration: 250 });
                 setStatusMessage('Fitted diagram to view');
               }}
               disabled={nodes.length === 0}
@@ -457,7 +457,7 @@ export const Canvas: React.FC<CanvasProps> = ({
               ariaLabel="Fit View"
             >
               <Maximize2 size={14} aria-hidden="true" />
-              <span className="hidden xl:inline">Fit View</span>
+              <span className="hidden @[1040px]:inline">Fit View</span>
             </ToolbarButton>
 
             {/* Orthogonal / Curved Edge Toggle */}
@@ -481,7 +481,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                 }`}
               >
                 <GitCommitHorizontal size={12} aria-hidden="true" />
-                <span className="hidden xl:inline">Orthogonal</span>
+                <span className="hidden @[960px]:inline">Orthogonal</span>
               </button>
               <button
                 type="button"
@@ -498,7 +498,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                 }`}
               >
                 <Spline size={12} aria-hidden="true" />
-                <span className="hidden xl:inline">Curved</span>
+                <span className="hidden @[960px]:inline">Curved</span>
               </button>
             </div>
 
@@ -517,7 +517,7 @@ export const Canvas: React.FC<CanvasProps> = ({
               }
             >
               <ListCollapse size={14} aria-hidden="true" />
-              <span className="hidden 2xl:inline">Compact</span>
+              <span className="hidden @[1180px]:inline">Compact</span>
             </ToolbarButton>
           </div>
 
@@ -530,7 +530,7 @@ export const Canvas: React.FC<CanvasProps> = ({
               title="Import diagram JSON, SQL DDL, or backend folder"
             >
               <Upload size={14} aria-hidden="true" />
-              <span className="hidden lg:inline">Import</span>
+              <span className="hidden @[860px]:inline">Import</span>
             </ToolbarButton>
             <ToolbarButton
               onClick={() => handleExport('png')}
@@ -542,7 +542,7 @@ export const Canvas: React.FC<CanvasProps> = ({
               ) : (
                 <ImageIcon size={14} aria-hidden="true" />
               )}
-              <span className="hidden 2xl:inline">PNG</span>
+              <span className="hidden @[1100px]:inline">PNG</span>
             </ToolbarButton>
             <ToolbarButton
               onClick={() => handleExport('pdf')}
@@ -554,7 +554,7 @@ export const Canvas: React.FC<CanvasProps> = ({
               ) : (
                 <FileText size={14} aria-hidden="true" />
               )}
-              <span className="hidden 2xl:inline">PDF</span>
+              <span className="hidden @[1100px]:inline">PDF</span>
             </ToolbarButton>
             <ErdLegendPopover />
           </div>
@@ -564,7 +564,7 @@ export const Canvas: React.FC<CanvasProps> = ({
         <div
           role="group"
           aria-label="Validation and workspace panels"
-          className="flex shrink-0 flex-nowrap items-center gap-1.5"
+          className="flex shrink-0 flex-nowrap items-center gap-1"
         >
           <ValidationErrors
             errors={validationErrors}
@@ -616,13 +616,16 @@ export const Canvas: React.FC<CanvasProps> = ({
           onNodeDrag={handleNodeDrag}
           onNodeDragStop={handleNodeDrag}
           fitView
-          fitViewOptions={{ padding: 0.16, minZoom: 0.15 }}
+          fitViewOptions={{ padding: 0.16, minZoom: 0.15, maxZoom: 1.05 }}
           elevateEdgesOnSelect={true}
           connectionLineStyle={{ stroke: 'var(--c-accent)', strokeWidth: 2 }}
         >
           <ErdMarkerDefs />
           <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--dot-grid)" />
-          <Controls showInteractive={false} fitViewOptions={{ padding: 0.16, minZoom: 0.15 }} />
+          <Controls
+            showInteractive={false}
+            fitViewOptions={{ padding: 0.16, minZoom: 0.15, maxZoom: 1.05 }}
+          />
           <MiniMap
             pannable
             zoomable

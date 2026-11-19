@@ -108,7 +108,7 @@ function ScaffyAppContent() {
         return errors.length === 0;
       }
     } catch (e) {
-      console.error('Validation service unreachable', e);
+      console.warn('Validation service unreachable', e);
     }
     return false;
   }, [getDiagramSchema, setValidationErrors]);

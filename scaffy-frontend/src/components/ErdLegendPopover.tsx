@@ -77,7 +77,7 @@ export const ErdLegendPopover: React.FC = () => {
         }`}
       >
         <BookOpen size={14} aria-hidden="true" />
-        <span className="hidden 2xl:inline">Legend</span>
+        <span className="hidden @[1220px]:inline">Legend</span>
       </button>
 
       <div

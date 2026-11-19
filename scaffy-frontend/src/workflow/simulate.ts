@@ -149,11 +149,26 @@ export function simulate(wf: Workflow, entities: ErdEntity[], inp: SimInput): Si
         record(node, 'Schedule fired');
         return follow(node, 'next');
       case 'trigger.entity': {
-        const tableRows = db[c.entity || ''] || [];
         const pk = pkOf(entities, c.entity);
-        const rec = inp.record ?? {};
-        // Use the database row when it exists so updates are visible to later lookups.
-        ctx.record = tableRows.find((r) => compare(r[pk], 'eq', (rec as Row)[pk])) ?? rec;
+        const incoming: Row = inp.record && typeof inp.record === 'object' ? { ...inp.record } : {};
+        if (c.entity && entityOf(c.entity)) {
+          const tableRows = (db[c.entity] ||= []);
+          const hasPk = incoming[pk] !== undefined && incoming[pk] !== null && incoming[pk] !== '';
+          const existing = hasPk ? tableRows.find((r) => compare(r[pk], 'eq', incoming[pk])) : undefined;
+          if (c.event === 'deleted') {
+            ctx.record = existing ? { ...existing, ...incoming } : incoming;
+          } else if (existing) {
+            // Preserve user-edited trigger fields while keeping the row linked to the mock DB for subsequent updates.
+            Object.assign(existing, incoming);
+            ctx.record = existing;
+          } else {
+            const inserted: Row = { ...incoming };
+            tableRows.push(inserted);
+            ctx.record = inserted;
+          }
+        } else {
+          ctx.record = incoming;
+        }
         record(node, `${c.entity} ${c.event || 'created'}`, { output: { name: 'record', value: ctx.record } });
         return follow(node, 'next');
       }
@@ -387,6 +402,10 @@ export function entitiesUsed(wf: Workflow): string[] {
   for (const n of wf.nodes) {
     const def = getNodeDef(n.data.kind);
     if (def.fields.some((f) => f.type === 'entity') && n.data.config.entity) names.add(n.data.config.entity);
+    if (n.data.kind === 'state.transition' && n.data.config.stateMachineId) {
+      const sm = (wf.stateMachines || []).find((m) => m.id === n.data.config.stateMachineId);
+      if (sm?.entity) names.add(sm.entity);
+    }
   }
   return [...names];
 }

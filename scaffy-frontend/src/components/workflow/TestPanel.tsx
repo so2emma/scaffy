@@ -52,6 +52,26 @@ const parse = (label: string, text: string): unknown => {
   }
 };
 
+function mergeMissingTables(
+  dbText: string,
+  wf: Workflow,
+  entities: ErdEntity[],
+): { text: string; added: string[] } {
+  const parsed = safeJson(dbText);
+  if (!parsed || Array.isArray(parsed)) return { text: dbText, added: [] };
+  const next: Record<string, unknown> = { ...parsed };
+  const added: string[] = [];
+  for (const name of entitiesUsed(wf)) {
+    if (name in next) continue;
+    const ent = entities.find((e) => e.name === name);
+    if (ent) {
+      next[name] = sampleRows(ent, 3);
+      added.push(name);
+    }
+  }
+  return added.length > 0 ? { text: JSON.stringify(next, null, 2), added } : { text: dbText, added: [] };
+}
+
 export const TestPanel: React.FC<{ wf: Workflow; entities: ErdEntity[]; issues: Issue[]; onClose: () => void; onSelect: (id: string) => void }> = ({
   wf,
   entities,
@@ -70,11 +90,14 @@ export const TestPanel: React.FC<{ wf: Workflow; entities: ErdEntity[]; issues: 
 
   useEffect(() => () => setHighlight(null), [setHighlight]);
 
+  // Merge newly referenced entity tables into Sample database without overwriting user-edited rows.
+  const mergedDb = useMemo(() => mergeMissingTables(form.db, wf, entities), [form.db, wf, entities]);
+
   const dbChanges = useMemo(() => {
     if (!result) return [];
     let before: MockDb = {};
     try {
-      before = JSON.parse(form.db || '{}');
+      before = JSON.parse(mergedDb.text || '{}');
     } catch {
       /* ignore */
     }
@@ -84,12 +107,12 @@ export const TestPanel: React.FC<{ wf: Workflow; entities: ErdEntity[]; issues: 
       after: result.db[t]?.length ?? 0,
       changed: JSON.stringify(before[t] ?? []) !== JSON.stringify(result.db[t] ?? []),
     }));
-  }, [result, form.db]);
+  }, [result, mergedDb.text]);
 
   const run = () => {
     setInputError(null);
     try {
-      const db = (parse('Sample database', form.db) as MockDb) ?? {};
+      const db = (parse('Sample database', mergedDb.text) as MockDb) ?? {};
       const r = simulate(wf, entities, {
         input: trigger?.data.kind === 'trigger.manual' || trigger?.data.kind === 'trigger.webhook' ? parse('Request body', form.input) : undefined,
         record: trigger?.data.kind === 'trigger.entity' ? (parse('Record', form.record) as Record<string, unknown>) : null,
@@ -105,7 +128,13 @@ export const TestPanel: React.FC<{ wf: Workflow; entities: ErdEntity[]; issues: 
     }
   };
 
-  const area = (label: string, key: 'input' | 'record' | 'db' | 'httpBody', rows = 5) => (
+  const area = (
+    label: string,
+    key: 'input' | 'record' | 'db' | 'httpBody',
+    rows = 5,
+    valueOverride?: string,
+    hint?: string,
+  ) => (
     <div>
       <label className="field-label mb-1.5 block" htmlFor={`t-${key}`}>
         {label}
@@ -114,10 +143,11 @@ export const TestPanel: React.FC<{ wf: Workflow; entities: ErdEntity[]; issues: 
         id={`t-${key}`}
         spellCheck={false}
         rows={rows}
-        value={form[key]}
+        value={valueOverride ?? form[key]}
         onChange={(e) => setForm({ ...form, [key]: e.target.value })}
         className="textarea resize-y font-mono !text-xs"
       />
+      {hint && <p className="mt-1 text-[0.68rem] text-subtle">{hint}</p>}
     </div>
   );
 
@@ -141,15 +171,32 @@ export const TestPanel: React.FC<{ wf: Workflow; entities: ErdEntity[]; issues: 
           </div>
         )}
         {(trigger?.data.kind === 'trigger.manual' || trigger?.data.kind === 'trigger.webhook') && area('Request body ({{input}})', 'input')}
-        {trigger?.data.kind === 'trigger.entity' && area(`${trigger.data.config.entity || 'Record'} that was ${trigger.data.config.event || 'created'} ({{record}})`, 'record')}
+        {trigger?.data.kind === 'trigger.entity' &&
+          area(
+            `${trigger.data.config.entity || 'Record'} that was ${trigger.data.config.event || 'created'} ({{record}})`,
+            'record',
+            5,
+            undefined,
+            'Edited fields override the matching sample DB row for this run.',
+          )}
         {trigger?.data.kind === 'trigger.schedule' && <p className="text-xs text-muted">The schedule fires immediately in a test run.</p>}
 
         <div>
-          <button onClick={() => setShowDb(!showDb)} className="flex items-center gap-1 text-xs font-medium text-content" aria-expanded={showDb}>
+          <button
+            type="button"
+            onClick={() => setShowDb(!showDb)}
+            className="flex items-center gap-1 text-xs font-medium text-content"
+            aria-expanded={showDb}
+          >
             <ChevronRight size={14} className={`transition-transform ${showDb ? 'rotate-90' : ''}`} />
-            Sample database ({Object.keys(safeJson(form.db) ?? {}).join(', ') || 'empty'})
+            Sample database ({Object.keys(safeJson(mergedDb.text) ?? {}).join(', ') || 'empty'})
+            {mergedDb.added.length > 0 && (
+              <span className="ml-1 rounded bg-accent/15 px-1.5 py-0.5 text-[0.64rem] text-accent">
+                +{mergedDb.added.join(', ')}
+              </span>
+            )}
           </button>
-          {showDb && <div className="mt-2">{area('Rows per entity', 'db', 10)}</div>}
+          {showDb && <div className="mt-2">{area('Rows per entity', 'db', 10, mergedDb.text)}</div>}
         </div>
 
         {usesHttp && (

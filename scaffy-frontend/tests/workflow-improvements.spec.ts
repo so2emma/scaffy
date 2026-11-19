@@ -330,7 +330,7 @@ test('Background job codegen, unified ERD CodePreviewDrawer, and non-Spring Boot
 
   // Switch framework to Express -> verify non-Spring Boot CodePanel message & one-click switch back
   await page.getByRole('button', { name: 'Change Framework' }).click();
-  await page.getByText('Express', { exact: false }).first().click();
+  await page.getByRole('button', { name: /Express TS/ }).click();
   await page.getByRole('button', { name: /Workflows/ }).first().click();
   // CodePanel stays open across tab switch and immediately reflects non-Spring Boot status
   const expressCodePanel = page.getByRole('complementary', { name: 'Generated code' });

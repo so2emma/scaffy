@@ -1,6 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { X, Upload, Database, FolderOpen, RefreshCw, AlertTriangle } from 'lucide-react';
+import { X, Upload, Database, FolderOpen, FileJson, RefreshCw, AlertTriangle } from 'lucide-react';
 import { useDiagramStore } from '../store/useDiagramStore';
+import { useToast } from '../hooks/useToast';
+
+const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
 
 interface ImportModalProps {
   isOpen: boolean;
@@ -9,9 +12,11 @@ interface ImportModalProps {
 
 export const ImportModal: React.FC<ImportModalProps> = ({ isOpen, onClose }) => {
   const importDiagram = useDiagramStore((state) => state.importDiagram);
-  const [activeTab, setActiveTab] = useState<'ddl' | 'springboot'>('ddl');
+  const { showToast } = useToast();
+  const [activeTab, setActiveTab] = useState<'ddl' | 'json' | 'springboot'>('ddl');
 
   const [ddlText, setDdlText] = useState('');
+  const [jsonText, setJsonText] = useState('');
   const [projectPath, setProjectPath] = useState('');
 
   const [isLoading, setIsLoading] = useState(false);
@@ -32,6 +37,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({ isOpen, onClose }) => 
       const timer = setTimeout(() => {
         setVisible(false);
         setDdlText('');
+        setJsonText('');
         setProjectPath('');
         setErrorMsg(null);
       }, 200);
@@ -49,7 +55,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({ isOpen, onClose }) => 
     setIsLoading(true);
     setErrorMsg(null);
     try {
-      const response = await fetch('http://localhost:8080/api/scaffold/reverse-engineer/ddl', {
+      const response = await fetch(`${API}/api/scaffold/reverse-engineer/ddl`, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain' },
         body: ddlText,
@@ -59,12 +65,32 @@ export const ImportModal: React.FC<ImportModalProps> = ({ isOpen, onClose }) => 
         throw new Error(text || 'Failed to parse DDL script.');
       }
       const schema = await response.json();
+      if (!Array.isArray(schema?.entities) || schema.entities.length === 0) {
+        throw new Error('No tables found in the provided SQL DDL. Ensure it contains valid CREATE TABLE statements.');
+      }
       importDiagram(schema);
+      showToast('SQL DDL imported successfully', 'success');
       onClose();
     } catch (e: any) {
       setErrorMsg(e.message || 'An error occurred during DDL parsing.');
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleJsonImport = () => {
+    if (!jsonText.trim()) {
+      setErrorMsg('Please paste a diagram JSON payload or choose a .scaffy.json file.');
+      return;
+    }
+    setErrorMsg(null);
+    try {
+      const parsed = JSON.parse(jsonText);
+      importDiagram(parsed);
+      showToast('Diagram imported successfully', 'success');
+      onClose();
+    } catch (e: any) {
+      setErrorMsg(e.message || 'Failed to parse diagram JSON.');
     }
   };
 
@@ -76,7 +102,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({ isOpen, onClose }) => 
     setIsLoading(true);
     setErrorMsg(null);
     try {
-      const response = await fetch('http://localhost:8080/api/scaffold/reverse-engineer/spring-boot', {
+      const response = await fetch(`${API}/api/scaffold/reverse-engineer/spring-boot`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ projectPath }),
@@ -86,7 +112,11 @@ export const ImportModal: React.FC<ImportModalProps> = ({ isOpen, onClose }) => 
         throw new Error(text || 'Failed to scan Spring Boot directory.');
       }
       const schema = await response.json();
+      if (!Array.isArray(schema?.entities) || schema.entities.length === 0) {
+        throw new Error('No @Entity classes were found in the specified folder.');
+      }
       importDiagram(schema);
+      showToast('Spring Boot project imported successfully', 'success');
       onClose();
     } catch (e: any) {
       setErrorMsg(e.message || 'An error occurred during project scanning.');
@@ -95,12 +125,24 @@ export const ImportModal: React.FC<ImportModalProps> = ({ isOpen, onClose }) => 
     }
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (event) => setDdlText((event.target?.result as string) || '');
-    reader.readAsText(file);
+  const handleFileUpload =
+    (onLoaded: (content: string) => void) => (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        setErrorMsg(null);
+        onLoaded((event.target?.result as string) || '');
+      };
+      reader.onerror = () => setErrorMsg('Failed to read selected file.');
+      reader.readAsText(file);
+      e.target.value = '';
+    };
+
+  const handleImportSubmit = () => {
+    if (activeTab === 'ddl') return handleDdlImport();
+    if (activeTab === 'json') return handleJsonImport();
+    return handleSpringBootImport();
   };
 
   return (
@@ -134,34 +176,27 @@ export const ImportModal: React.FC<ImportModalProps> = ({ isOpen, onClose }) => 
 
         {/* Tabs */}
         <div className="flex border-b border-border bg-surface-2">
-          <button
-            onClick={() => {
-              setActiveTab('ddl');
-              setErrorMsg(null);
-            }}
-            className={`flex flex-1 items-center justify-center gap-2 border-b-2 py-3 text-sm transition-all duration-200 ${
-              activeTab === 'ddl'
-                ? 'border-accent font-semibold text-content'
-                : 'border-transparent font-medium text-muted hover:text-content'
-            }`}
-          >
-            <Database size={14} />
-            SQL DDL Schema
-          </button>
-          <button
-            onClick={() => {
-              setActiveTab('springboot');
-              setErrorMsg(null);
-            }}
-            className={`flex flex-1 items-center justify-center gap-2 border-b-2 py-3 text-sm transition-all duration-200 ${
-              activeTab === 'springboot'
-                ? 'border-accent font-semibold text-content'
-                : 'border-transparent font-medium text-muted hover:text-content'
-            }`}
-          >
-            <FolderOpen size={14} />
-            Spring Boot Repository
-          </button>
+          {([
+            ['ddl', 'SQL DDL', Database],
+            ['json', 'Diagram JSON', FileJson],
+            ['springboot', 'Spring Boot', FolderOpen],
+          ] as const).map(([tabId, label, Icon]) => (
+            <button
+              key={tabId}
+              onClick={() => {
+                setActiveTab(tabId);
+                setErrorMsg(null);
+              }}
+              className={`flex flex-1 items-center justify-center gap-2 border-b-2 py-3 text-sm transition-all duration-200 ${
+                activeTab === tabId
+                  ? 'border-accent font-semibold text-content'
+                  : 'border-transparent font-medium text-muted hover:text-content'
+              }`}
+            >
+              <Icon size={14} />
+              {label}
+            </button>
+          ))}
         </div>
 
         {/* Body */}
@@ -182,7 +217,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({ isOpen, onClose }) => 
                 <label className="flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-surface-2 px-2 py-1 text-xs text-content transition-all duration-200 hover:border-accent hover:bg-accent/10 hover:text-accent">
                   <Upload size={12} />
                   Choose File
-                  <input type="file" accept=".sql" onChange={handleFileUpload} className="hidden" />
+                  <input type="file" accept=".sql,.ddl,.txt" onChange={handleFileUpload(setDdlText)} className="hidden" />
                 </label>
               </div>
 
@@ -192,6 +227,26 @@ export const ImportModal: React.FC<ImportModalProps> = ({ isOpen, onClose }) => 
                 placeholder={
                   'CREATE TABLE users (\n    id BIGINT PRIMARY KEY,\n    email VARCHAR(255) NOT NULL UNIQUE\n);'
                 }
+                className="scroll-thin h-44 resize-none rounded-lg border border-border bg-surface-2 p-2.5 font-mono text-xs text-content outline-none transition-all duration-200 focus:border-accent focus:ring-2 focus:ring-accent/25"
+              />
+            </div>
+          ) : activeTab === 'json' ? (
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm text-muted">
+                  Paste exported diagram JSON or load a `.scaffy.json` file:
+                </span>
+                <label className="flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-surface-2 px-2 py-1 text-xs text-content transition-all duration-200 hover:border-accent hover:bg-accent/10 hover:text-accent">
+                  <Upload size={12} />
+                  Choose File
+                  <input type="file" accept=".json,.scaffy.json" onChange={handleFileUpload(setJsonText)} className="hidden" />
+                </label>
+              </div>
+
+              <textarea
+                value={jsonText}
+                onChange={(e) => setJsonText(e.target.value)}
+                placeholder={'{\n  "projectName": "MyProject",\n  "nodes": [...],\n  "edges": [...]\n}'}
                 className="scroll-thin h-44 resize-none rounded-lg border border-border bg-surface-2 p-2.5 font-mono text-xs text-content outline-none transition-all duration-200 focus:border-accent focus:ring-2 focus:ring-accent/25"
               />
             </div>
@@ -223,7 +278,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({ isOpen, onClose }) => 
           </button>
           <button
             className="btn btn-accent min-w-[6.25rem] !px-4 !text-sm transition-all duration-200 hover:scale-[1.02]"
-            onClick={activeTab === 'ddl' ? handleDdlImport : handleSpringBootImport}
+            onClick={handleImportSubmit}
             disabled={isLoading}
           >
             {isLoading ? <RefreshCw size={14} className="animate-spin" /> : 'Import Schema'}

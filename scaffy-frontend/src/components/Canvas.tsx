@@ -69,12 +69,21 @@ export const Canvas: React.FC<CanvasProps> = ({ onOpenImport, onOpenTemplates, o
   const takeSnapshot = useDiagramStore((state) => state.takeSnapshot);
   const theme = useDiagramStore((state) => state.theme);
   const projectName = useDiagramStore((state) => state.projectName);
+  const importVersion = useDiagramStore((state) => state.importVersion);
 
-  const { getNodes } = useReactFlow();
+  const { getNodes, fitView } = useReactFlow();
   const [isExporting, setIsExporting] = useState(false);
   const [edgeType, setEdgeType] = useState<'relationship' | 'smoothstep'>('relationship');
   const [isDetailsPanelOpen, setIsDetailsPanelOpen] = useState(false);
   const { showToast } = useToast();
+
+  useEffect(() => {
+    if (importVersion === 0) return;
+    const timer = setTimeout(() => {
+      fitView({ padding: 0.25 });
+    }, 50);
+    return () => clearTimeout(timer);
+  }, [importVersion, fitView]);
 
   const downloadImage = (dataUrl: string, filename: string) => {
     const a = document.createElement('a');
@@ -167,7 +176,7 @@ export const Canvas: React.FC<CanvasProps> = ({ onOpenImport, onOpenTemplates, o
           <span className="hidden sm:inline">Layout</span>
         </ToolbarButton>
         {divider}
-        <ToolbarButton onClick={onOpenImport} title="Import schema from DDL or backend folder">
+        <ToolbarButton onClick={onOpenImport} title="Import diagram JSON, SQL DDL, or backend folder">
           <Upload size={16} />
           <span className="hidden sm:inline">Import</span>
         </ToolbarButton>

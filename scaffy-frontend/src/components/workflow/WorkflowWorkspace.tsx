@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Background,
   BackgroundVariant,
@@ -15,24 +15,38 @@ import {
 import '@xyflow/react/dist/style.css';
 import {
   AlertTriangle,
+  ArrowUpRight,
   CheckCircle2,
   ChevronsLeft,
   ChevronsRight,
   Clock,
   Copy,
+  Database,
   FileCode2,
   FlaskConical,
   GitCommit,
   LayoutGrid,
+  Map as MapIcon,
+  Maximize2,
   Plus,
   Redo2,
+  Search,
   Trash2,
   Undo2,
   Workflow as WorkflowIcon,
 } from 'lucide-react';
 import type { Workflow } from '../../workflow/model';
 import { CATEGORY_META, NODE_DEFS, getNodeDef, isTrigger } from '../../workflow/nodeDefs';
-import { NODE_H, NODE_W, outgoing, triggerOf, validateProject, type Issue } from '../../workflow/graph';
+import {
+  NODE_H,
+  NODE_W,
+  analyzeWorkflowEntities,
+  outgoing,
+  triggerOf,
+  validateProject,
+  type Issue,
+  type WorkflowEntityUsage,
+} from '../../workflow/graph';
 import useWorkflowStore, { canConnect, useActiveWorkflow, type AddStepTarget } from '../../store/useWorkflowStore';
 import { useDiagramStore } from '../../store/useDiagramStore';
 import { IssuesContext, WorkflowEdge, WorkflowNodeCard } from './NodeAndEdge';
@@ -77,38 +91,55 @@ function appendTarget(wf: Workflow): AddStepTarget {
   return { position: { x: 0, y: (wf.nodes.reduce((m, n) => Math.max(m, n.position.y), 0) || 0) + 160 } };
 }
 
-const Tool: React.FC<{ onClick: () => void; label: string; disabled?: boolean; active?: boolean; children: React.ReactNode; text?: string }> = ({
-  onClick,
-  label,
-  disabled,
-  active,
-  children,
-  text,
-}) => (
+const Tool: React.FC<{
+  onClick: () => void;
+  label: string;
+  disabled?: boolean;
+  active?: boolean;
+  children: React.ReactNode;
+  text?: string;
+  badge?: string | number;
+}> = ({ onClick, label, disabled, active, children, text, badge }) => (
   <button
     type="button"
     onClick={onClick}
     disabled={disabled}
     title={label}
     aria-label={label}
-    aria-pressed={active}
-    className={`flex h-8 items-center gap-1.5 rounded-md px-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-      active ? 'bg-accent/15 text-accent' : 'text-content hover:bg-surface-hover hover:text-accent'
+    aria-pressed={active !== undefined ? active : undefined}
+    className={`flex min-h-7 min-w-7 shrink-0 items-center justify-center gap-1 rounded-md px-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+      active ? 'bg-accent/15 text-accent ring-1 ring-inset ring-accent/35' : 'text-content hover:bg-surface-hover hover:text-accent'
     }`}
   >
     {children}
-    {text && <span className="hidden xl:inline">{text}</span>}
+    {text && <span className="hidden @[860px]:inline">{text}</span>}
+    {badge !== undefined && (
+      <span className="rounded bg-surface-3 px-1 font-mono text-[0.62rem] text-muted">{badge}</span>
+    )}
   </button>
 );
 
+const FitViewTool: React.FC = () => {
+  const { fitView } = useReactFlow();
+  return (
+    <Tool
+      onClick={() => fitView({ padding: 0.18, maxZoom: 1, duration: 220 })}
+      label="Fit workflow to view"
+      text="Fit"
+    >
+      <Maximize2 size={14} aria-hidden="true" />
+    </Tool>
+  );
+};
+
 // ───────────────────────── Left rail ─────────────────────────
 
-const LeftRail: React.FC<{ issues: Map<string, Issue[]>; onNew: () => void; collapsed: boolean; setCollapsed: (v: boolean) => void }> = ({
-  issues,
-  onNew,
-  collapsed,
-  setCollapsed,
-}) => {
+const LeftRail: React.FC<{
+  issues: Map<string, Issue[]>;
+  onNew: () => void;
+  collapsed: boolean;
+  setCollapsed: (v: boolean) => void;
+}> = ({ issues, onNew, collapsed, setCollapsed }) => {
   const workflows = useWorkflowStore((s) => s.workflows);
   const activeId = useWorkflowStore((s) => s.activeId);
   const setActive = useWorkflowStore((s) => s.setActive);
@@ -117,16 +148,35 @@ const LeftRail: React.FC<{ issues: Map<string, Issue[]>; onNew: () => void; coll
   const addStep = useWorkflowStore((s) => s.addStep);
   const setPanel = useWorkflowUi((s) => s.setPanel);
   const wf = useActiveWorkflow();
+  const [filter, setFilter] = useState('');
   const steps = NODE_DEFS.filter((d) => !isTrigger(d.kind));
+
+  const visibleWorkflows = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return workflows;
+    return workflows.filter((w) => w.name.toLowerCase().includes(q));
+  }, [workflows, filter]);
 
   if (collapsed) {
     return (
       <aside className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-border bg-surface py-2" aria-label="Workflows (collapsed)">
-        <button onClick={() => setCollapsed(false)} className="rounded-md p-2 text-muted hover:bg-surface-hover hover:text-content" title="Expand sidebar" aria-label="Expand sidebar">
-          <ChevronsRight size={16} />
+        <button
+          type="button"
+          onClick={() => setCollapsed(false)}
+          className="rounded-md p-2 text-muted hover:bg-surface-hover hover:text-content"
+          title="Expand sidebar"
+          aria-label="Expand sidebar"
+        >
+          <ChevronsRight size={16} aria-hidden="true" />
         </button>
-        <button onClick={onNew} className="rounded-md p-2 text-accent hover:bg-surface-hover" title="New workflow" aria-label="New workflow">
-          <Plus size={16} />
+        <button
+          type="button"
+          onClick={onNew}
+          className="rounded-md p-2 text-accent hover:bg-surface-hover"
+          title="New workflow"
+          aria-label="New workflow"
+        >
+          <Plus size={16} aria-hidden="true" />
         </button>
         <div className="my-1 h-px w-6 bg-border" />
         {wf &&
@@ -135,6 +185,7 @@ const LeftRail: React.FC<{ issues: Map<string, Issue[]>; onNew: () => void; coll
             return (
               <button
                 key={d.kind}
+                type="button"
                 draggable
                 onDragStart={(e) => e.dataTransfer.setData(DRAG_MIME, d.kind)}
                 onClick={() => addStep(d.kind, appendTarget(wf)) && setPanel('step')}
@@ -143,7 +194,7 @@ const LeftRail: React.FC<{ issues: Map<string, Issue[]>; onNew: () => void; coll
                 className="rounded-md p-1.5 hover:bg-surface-hover"
                 style={{ color: CATEGORY_META[d.category].color }}
               >
-                <Icon size={15} />
+                <Icon size={15} aria-hidden="true" />
               </button>
             );
           })}
@@ -152,27 +203,51 @@ const LeftRail: React.FC<{ issues: Map<string, Issue[]>; onNew: () => void; coll
   }
 
   return (
-    <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-surface" aria-label="Workflows">
+    <aside className="flex w-56 shrink-0 flex-col border-r border-border bg-surface lg:w-64" aria-label="Workflows">
       <div className="flex items-center justify-between px-3 pb-2 pt-3">
         <h2 className="text-xs font-semibold uppercase tracking-wider text-subtle">Workflows</h2>
         <div className="flex gap-0.5">
-          <button onClick={onNew} className="btn btn-accent btn-sm !px-2 !py-1" aria-label="New workflow">
-            <Plus size={13} /> New
+          <button type="button" onClick={onNew} className="btn btn-accent btn-sm !px-2 !py-1" aria-label="New workflow">
+            <Plus size={13} aria-hidden="true" /> New
           </button>
-          <button onClick={() => setCollapsed(true)} className="rounded-md p-1.5 text-muted hover:bg-surface-hover hover:text-content" title="Collapse sidebar" aria-label="Collapse sidebar">
-            <ChevronsLeft size={15} />
+          <button
+            type="button"
+            onClick={() => setCollapsed(true)}
+            className="rounded-md p-1.5 text-muted hover:bg-surface-hover hover:text-content"
+            title="Collapse sidebar"
+            aria-label="Collapse sidebar"
+          >
+            <ChevronsLeft size={15} aria-hidden="true" />
           </button>
         </div>
       </div>
-      <ul className="max-h-[40%] space-y-0.5 overflow-y-auto px-2 pb-2">
+
+      {workflows.length >= 4 && (
+        <div className="px-2 pb-1.5">
+          <div className="relative flex items-center">
+            <Search size={12} className="pointer-events-none absolute left-2.5 text-subtle" aria-hidden="true" />
+            <input
+              type="text"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="Filter workflows…"
+              aria-label="Filter workflows"
+              className="input !py-1 !pl-7 !text-xs"
+            />
+          </div>
+        </div>
+      )}
+
+      <ul className="scroll-thin max-h-[40%] space-y-0.5 overflow-y-auto px-2 pb-2">
         {workflows.length === 0 && <li className="px-2 py-3 text-xs text-muted">No workflows yet.</li>}
-        {workflows.map((w) => {
+        {visibleWorkflows.map((w) => {
           const errs = (issues.get(w.id) || []).filter((i) => i.level === 'error').length;
           const t = triggerOf(w);
           const on = w.id === activeId;
           return (
             <li key={w.id} className="group relative">
               <button
+                type="button"
                 onClick={() => {
                   setActive(w.id);
                   setPanel(null);
@@ -181,22 +256,33 @@ const LeftRail: React.FC<{ issues: Map<string, Issue[]>; onNew: () => void; coll
                 className={`w-full rounded-md px-2.5 py-2 pr-14 text-left transition-colors ${on ? 'bg-accent/10' : 'hover:bg-surface-hover'} ${w.enabled ? '' : 'opacity-60'}`}
               >
                 <div className="flex items-center gap-1.5">
-                  <span aria-hidden className={`h-1.5 w-1.5 shrink-0 rounded-full ${!w.enabled ? 'bg-subtle' : errs ? 'bg-danger' : 'bg-success'}`} title={!w.enabled ? 'Disabled' : errs ? `${errs} problem(s)` : 'Ready'} />
+                  <span
+                    aria-hidden="true"
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${!w.enabled ? 'bg-subtle' : errs ? 'bg-danger' : 'bg-success'}`}
+                    title={!w.enabled ? 'Disabled' : errs ? `${errs} problem(s)` : 'Ready'}
+                  />
                   <span className={`truncate text-sm ${on ? 'font-semibold text-accent' : 'text-content'}`}>{w.name}</span>
                 </div>
                 <div className="truncate pl-3 text-[0.7rem] text-muted">{t ? getNodeDef(t.data.kind).summary(t.data.config) : 'No trigger'}</div>
               </button>
               <div className="absolute right-1 top-1.5 hidden gap-0.5 group-focus-within:flex group-hover:flex">
-                <button onClick={() => duplicate(w.id)} className="rounded p-1 text-subtle hover:bg-surface-3 hover:text-content" title="Duplicate" aria-label={`Duplicate ${w.name}`}>
-                  <Copy size={12} />
+                <button
+                  type="button"
+                  onClick={() => duplicate(w.id)}
+                  className="rounded p-1 text-subtle hover:bg-surface-3 hover:text-content"
+                  title="Duplicate"
+                  aria-label={`Duplicate ${w.name}`}
+                >
+                  <Copy size={12} aria-hidden="true" />
                 </button>
                 <button
+                  type="button"
                   onClick={() => window.confirm(`Delete workflow "${w.name}"? This cannot be undone.`) && remove(w.id)}
                   className="rounded p-1 text-subtle hover:bg-danger/10 hover:text-danger"
                   title="Delete"
                   aria-label={`Delete ${w.name}`}
                 >
-                  <Trash2 size={12} />
+                  <Trash2 size={12} aria-hidden="true" />
                 </button>
               </div>
             </li>
@@ -210,7 +296,7 @@ const LeftRail: React.FC<{ issues: Map<string, Issue[]>; onNew: () => void; coll
             <h2 className="text-xs font-semibold uppercase tracking-wider text-subtle">Add a step</h2>
             <p className="text-[0.7rem] text-muted">Click to add after the selected step, or drag onto the canvas.</p>
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+          <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-3">
             {(['data', 'logic', 'control', 'integration'] as const).map((cat) => (
               <div key={cat} className="mt-2">
                 <div className="px-1 pb-1 text-[0.65rem] font-semibold uppercase tracking-wider" style={{ color: CATEGORY_META[cat].color }}>
@@ -223,6 +309,7 @@ const LeftRail: React.FC<{ issues: Map<string, Issue[]>; onNew: () => void; coll
                     return (
                       <button
                         key={d.kind}
+                        type="button"
                         draggable
                         onDragStart={(e) => {
                           e.dataTransfer.setData(DRAG_MIME, d.kind);
@@ -232,7 +319,7 @@ const LeftRail: React.FC<{ issues: Map<string, Issue[]>; onNew: () => void; coll
                         title={d.description}
                         className="flex w-full cursor-grab items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-content hover:bg-surface-hover active:cursor-grabbing"
                       >
-                        <Icon size={14} style={{ color: CATEGORY_META[cat].color }} className="shrink-0" />
+                        <Icon size={14} style={{ color: CATEGORY_META[cat].color }} className="shrink-0" aria-hidden="true" />
                         <span className="truncate">{d.label}</span>
                       </button>
                     );
@@ -248,7 +335,7 @@ const LeftRail: React.FC<{ issues: Map<string, Issue[]>; onNew: () => void; coll
 
 // ───────────────────────── Canvas ─────────────────────────
 
-const Canvas: React.FC<{ wf: Workflow }> = ({ wf }) => {
+const Canvas: React.FC<{ wf: Workflow; showMinimap: boolean }> = ({ wf, showMinimap }) => {
   const onNodesChange = useWorkflowStore((s) => s.onNodesChange);
   const onEdgesChange = useWorkflowStore((s) => s.onEdgesChange);
   const connect = useWorkflowStore((s) => s.connect);
@@ -258,19 +345,18 @@ const Canvas: React.FC<{ wf: Workflow }> = ({ wf }) => {
   const setPanel = useWorkflowUi((s) => s.setPanel);
   const panel = useWorkflowUi((s) => s.panel);
   const { screenToFlowPosition, fitView, getViewport, setCenter, setViewport } = useReactFlow();
-  const wrapper = React.useRef<HTMLDivElement>(null);
+  const wrapper = useRef<HTMLDivElement>(null);
 
-  // Once per workflow (the canvas is remounted per id): fit it, but keep text readable. Long flows start at the
-  // trigger at a comfortable zoom instead of shrinking everything to fit.
+  // Once per workflow (the canvas is remounted per id): fit it, keeping text readable.
   useEffect(() => {
     const t = setTimeout(async () => {
-      await fitView({ padding: 0.15, maxZoom: 1 });
+      await fitView({ padding: 0.16, maxZoom: 1 });
       const { zoom } = getViewport();
       const trigger = triggerOf(wf);
-      if (zoom < 0.8 && trigger && wrapper.current) {
-        const z = 0.85;
+      if (zoom < 0.72 && trigger && wrapper.current) {
+        const z = 0.82;
         const width = wrapper.current.getBoundingClientRect().width;
-        setViewport({ x: width / 2 - (trigger.position.x + NODE_W / 2) * z, y: 72 - trigger.position.y * z, zoom: z });
+        setViewport({ x: width / 2 - (trigger.position.x + NODE_W / 2) * z, y: 40 - trigger.position.y * z, zoom: z });
       }
     }, 30);
     return () => clearTimeout(t);
@@ -296,47 +382,154 @@ const Canvas: React.FC<{ wf: Workflow }> = ({ wf }) => {
   const isValidConnection: IsValidConnection = useCallback((c) => canConnect(wf, c), [wf]);
 
   return (
-    <div ref={wrapper} className="h-full w-full">
-    <ReactFlow
-      className={`wf-canvas ${theme === 'dark' ? 'dark' : ''}`}
-      nodes={wf.nodes as unknown as Node[]}
-      edges={wf.edges as unknown as Edge[]}
-      nodeTypes={nodeTypes}
-      edgeTypes={edgeTypes}
-      onNodesChange={onNodesChange}
-      onEdgesChange={onEdgesChange}
-      onConnect={(c: Connection) => connect(c)}
-      isValidConnection={isValidConnection}
-      onNodeClick={() => setPanel('step')}
-      onPaneClick={() => panel === 'step' && setPanel(null)}
-      onNodeDragStart={() => snapshot()}
-      onDragOver={(e) => {
-        if (e.dataTransfer.types.includes(DRAG_MIME)) {
+    <div ref={wrapper} className="@container relative h-full min-h-0 min-w-0 flex-1 bg-canvas">
+      <ReactFlow
+        className={`wf-canvas ${theme === 'dark' ? 'dark' : ''}`}
+        nodes={wf.nodes as unknown as Node[]}
+        edges={wf.edges as unknown as Edge[]}
+        nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
+        onNodesChange={onNodesChange}
+        onEdgesChange={onEdgesChange}
+        onConnect={(c: Connection) => connect(c)}
+        isValidConnection={isValidConnection}
+        onNodeClick={() => setPanel('step')}
+        onPaneClick={() => panel === 'step' && setPanel(null)}
+        onNodeDragStart={() => snapshot()}
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes(DRAG_MIME)) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+          }
+        }}
+        onDrop={(e) => {
+          const kind = e.dataTransfer.getData(DRAG_MIME) as Workflow['nodes'][number]['data']['kind'];
+          if (!kind) return;
           e.preventDefault();
-          e.dataTransfer.dropEffect = 'copy';
-        }
-      }}
-      onDrop={(e) => {
-        const kind = e.dataTransfer.getData(DRAG_MIME) as Workflow['nodes'][number]['data']['kind'];
-        if (!kind) return;
-        e.preventDefault();
-        const p = screenToFlowPosition({ x: e.clientX, y: e.clientY });
-        if (addStep(kind, { position: { x: p.x - 136, y: p.y - 44 } })) setPanel('step');
-      }}
-      deleteKeyCode={['Backspace', 'Delete']}
-      minZoom={0.2}
-      maxZoom={1.5}
-      proOptions={{ hideAttribution: true }}
-    >
-      <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--dot-grid)" />
-      <Controls showInteractive={false} position="bottom-left" />
-      <MiniMap pannable zoomable position="bottom-right" style={{ width: 160, height: 110 }} nodeColor={(n) => CATEGORY_META[getNodeDef((n.data as Workflow['nodes'][number]['data']).kind).category].color} />
-      {wf.nodes.length === 1 && (
-        <div className="pointer-events-none absolute bottom-24 left-1/2 z-10 -translate-x-1/2 rounded-md bg-surface/90 px-3 py-1.5 text-xs text-muted shadow">
-          Click <Plus size={11} className="inline" /> under the trigger to add the first step
+          const p = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+          if (addStep(kind, { position: { x: p.x - 136, y: p.y - 44 } })) setPanel('step');
+        }}
+        deleteKeyCode={['Backspace', 'Delete']}
+        minZoom={0.2}
+        maxZoom={1.5}
+        proOptions={{ hideAttribution: true }}
+      >
+        <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--dot-grid)" />
+        <Controls showInteractive={false} position="bottom-left" />
+        {showMinimap && (
+          <div className="hidden @[640px]:block">
+            <MiniMap
+              pannable
+              zoomable
+              position="bottom-right"
+              style={{ width: 152, height: 102 }}
+              nodeColor={(n) =>
+                CATEGORY_META[getNodeDef((n.data as Workflow['nodes'][number]['data']).kind).category].color
+              }
+            />
+          </div>
+        )}
+        {wf.nodes.length === 1 && (
+          <div className="pointer-events-none absolute bottom-16 left-1/2 z-10 -translate-x-1/2 rounded-md border border-border bg-surface/95 px-3 py-1.5 text-xs text-muted shadow-sm">
+            Click <Plus size={11} className="inline" aria-hidden="true" /> under the trigger to add the first step
+          </div>
+        )}
+      </ReactFlow>
+    </div>
+  );
+};
+
+// ───────────────────────── Entity usage popover ─────────────────────────
+
+const EntityUsageMenu: React.FC<{
+  usage: WorkflowEntityUsage[];
+  open: boolean;
+  onToggle: () => void;
+  onClose: () => void;
+  onJumpToErd: (entityName: string) => void;
+}> = ({ usage, open, onToggle, onClose, onJumpToErd }) => {
+  const missingCount = usage.filter((u) => !u.exists || u.missingFields.length > 0).length;
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        data-testid="wf-entities-btn"
+        onClick={onToggle}
+        aria-expanded={open}
+        title="ERD entities used by this workflow"
+        className={`flex min-h-7 items-center gap-1 rounded-md px-2 text-xs font-medium transition-colors ${
+          missingCount > 0
+            ? 'text-warning hover:bg-warning/10'
+            : open
+              ? 'bg-accent/15 text-accent'
+              : 'text-muted hover:bg-surface-hover hover:text-content'
+        }`}
+      >
+        <Database size={13} aria-hidden="true" />
+        <span className="hidden @[980px]:inline">Entities</span>
+        <span className="rounded bg-surface-3 px-1 font-mono text-[0.65rem] text-content">{usage.length}</span>
+      </button>
+
+      {open && (
+        <div
+          role="dialog"
+          aria-label="ERD entities used"
+          className="absolute left-0 top-9 z-30 w-72 rounded-lg border border-border bg-surface p-2 shadow-xl"
+        >
+          <div className="mb-1.5 flex items-center justify-between px-1">
+            <span className="text-[0.68rem] font-semibold uppercase tracking-wider text-subtle">
+              ERD entities used
+            </span>
+            <span className="text-[0.65rem] text-muted">{usage.length} total</span>
+          </div>
+          {usage.length === 0 ? (
+            <p className="px-1 py-2 text-xs text-muted">
+              No ERD entities referenced yet. Bind a Record trigger or add a Find / Create / Update step.
+            </p>
+          ) : (
+            <ul className="space-y-1">
+              {usage.map((u) => (
+                <li
+                  key={u.name}
+                  className={`flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-xs ${
+                    !u.exists || u.missingFields.length > 0
+                      ? 'border-warning/40 bg-warning/5'
+                      : 'border-border bg-surface-2/60'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      {(!u.exists || u.missingFields.length > 0) && (
+                        <AlertTriangle size={12} className="shrink-0 text-warning" aria-hidden="true" />
+                      )}
+                      <span className="truncate font-semibold text-content">{u.name}</span>
+                    </div>
+                    <div className="truncate text-[0.66rem] text-muted">
+                      {!u.exists
+                        ? 'Missing from ERD'
+                        : u.missingFields.length > 0
+                          ? `Missing field(s): ${u.missingFields.join(', ')}`
+                          : u.operations.join(' · ')}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onJumpToErd(u.name);
+                    }}
+                    className="btn btn-ghost btn-sm shrink-0 !px-1.5 !py-0.5 !text-[0.68rem] text-accent"
+                    title={u.exists ? `View ${u.name} in ERD Designer` : 'Open ERD Designer'}
+                  >
+                    ERD
+                    <ArrowUpRight size={11} aria-hidden="true" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
-    </ReactFlow>
     </div>
   );
 };
@@ -356,15 +549,31 @@ export const WorkflowWorkspace: React.FC = () => {
   const history = useWorkflowStore((s) => (wf ? s.history[wf.id] : undefined));
   const panel = useWorkflowUi((s) => s.panel);
   const setPanel = useWorkflowUi((s) => s.setPanel);
+  const jumpToErdEntity = useWorkflowUi((s) => s.jumpToErdEntity);
   const entities = useErdEntities();
   const [dialog, setDialog] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [showIssues, setShowIssues] = useState(false);
+  const [showEntitiesMenu, setShowEntitiesMenu] = useState(false);
+  const [showMinimap, setShowMinimap] = useState(true);
+  const topBarRef = useRef<HTMLDivElement>(null);
 
   // Keep a valid workflow selected.
   useEffect(() => {
     if (!wf && workflows.length) setActive(workflows[0].id);
   }, [wf, workflows, setActive]);
+
+  // Dismiss toolbar popovers on outside click.
+  useEffect(() => {
+    if (!showIssues && !showEntitiesMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.target instanceof Element && topBarRef.current?.contains(e.target)) return;
+      setShowIssues(false);
+      setShowEntitiesMenu(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => window.removeEventListener('pointerdown', onPointerDown, true);
+  }, [showIssues, showEntitiesMenu]);
 
   const issueMap = useMemo(() => validateProject(workflows, entities), [workflows, entities]);
   const issues = useMemo(() => (wf ? issueMap.get(wf.id) || [] : []), [issueMap, wf]);
@@ -373,6 +582,7 @@ export const WorkflowWorkspace: React.FC = () => {
     issues.forEach((i) => i.nodeId && m.set(i.nodeId, [...(m.get(i.nodeId) || []), i]));
     return m;
   }, [issues]);
+  const entityUsage = useMemo(() => (wf ? analyzeWorkflowEntities(wf, entities) : []), [wf, entities]);
   const errors = issues.filter((i) => i.level === 'error').length;
   const selected = wf?.nodes.find((n) => n.selected);
   const panelOpen = panel === 'step' ? !!selected : !!panel && !!wf;
@@ -389,13 +599,18 @@ export const WorkflowWorkspace: React.FC = () => {
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
         e.preventDefault();
         redo();
-      } else if (e.key === 'Escape' && panel) {
-        setPanel(null);
+      } else if (e.key === 'Escape') {
+        if (showIssues || showEntitiesMenu) {
+          setShowIssues(false);
+          setShowEntitiesMenu(false);
+        } else if (panel) {
+          setPanel(null);
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [undo, redo, panel, setPanel]);
+  }, [undo, redo, panel, setPanel, showIssues, showEntitiesMenu]);
 
   const focusNode = (id: string) => {
     selectNode(id);
@@ -407,59 +622,98 @@ export const WorkflowWorkspace: React.FC = () => {
     <div className="flex h-full min-h-0 w-full" data-testid="workflow-workspace">
       <LeftRail issues={issueMap} onNew={() => setDialog(true)} collapsed={collapsed} setCollapsed={setCollapsed} />
 
-      <div className="relative min-w-0 flex-1 bg-canvas">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-canvas">
         {!wf ? (
           <div className="flex h-full items-center justify-center p-6">
             <div className="max-w-md rounded-xl border border-border bg-surface p-8 text-center shadow-lg">
               <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-lg bg-accent/10 text-accent">
-                <WorkflowIcon size={24} />
+                <WorkflowIcon size={24} aria-hidden="true" />
               </div>
               <h2 className="text-lg font-semibold text-content">Automate your app without code</h2>
               <p className="mt-2 text-sm text-muted">
                 Workflows react to API calls, schedules, webhooks or record changes, and then look up data, branch, update records, call APIs and send emails. They are generated as Spring
                 Boot code with your project.
               </p>
-              <button onClick={() => setDialog(true)} className="btn btn-accent mt-5">
-                <Plus size={16} /> Create a workflow
+              <button type="button" onClick={() => setDialog(true)} className="btn btn-accent mt-5">
+                <Plus size={16} aria-hidden="true" /> Create a workflow
               </button>
             </div>
           </div>
         ) : (
           <IssuesContext.Provider value={byNode}>
             <ReactFlowProvider key={wf.id}>
-              <Canvas wf={wf} />
-              {/* Floating toolbar */}
-              <div className="pointer-events-none absolute inset-x-3 top-3 z-10 flex items-start justify-between gap-3">
-                <div className="pointer-events-auto flex min-w-0 items-center gap-1 rounded-lg border border-border bg-surface/95 p-1 shadow-lg backdrop-blur">
+              {/* Full-width non-overlapping workspace bar (40px height preserves >800px canvas at 1440x900) */}
+              <div
+                ref={topBarRef}
+                role="toolbar"
+                aria-label="Workflow toolbar"
+                data-testid="workflow-toolbar"
+                className="@container z-20 flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-2.5"
+              >
+                {/* Left cluster: name, enabled toggle, status, ERD entities */}
+                <div className="flex min-w-0 items-center gap-1.5">
                   <input
                     aria-label="Workflow name"
                     value={wf.name}
                     onChange={(e) => rename(wf.id, e.target.value)}
-                    className="w-44 min-w-0 rounded-md border border-transparent bg-transparent px-2 py-1 text-sm font-semibold text-content outline-none hover:border-border focus:border-border-focus lg:w-56"
+                    className="w-28 min-w-0 rounded-md border border-transparent bg-transparent px-1.5 py-0.5 text-sm font-semibold text-content outline-none hover:border-border focus:border-border-focus @[640px]:w-40 @[920px]:w-52"
                   />
-                  <label className="flex cursor-pointer items-center gap-1.5 px-1.5 text-xs text-muted" title="Disabled workflows are not generated">
-                    <input type="checkbox" checked={wf.enabled} onChange={(e) => setEnabled(wf.id, e.target.checked)} className="h-3.5 w-3.5 accent-[var(--c-accent)]" />
-                    Enabled
+                  <label
+                    className="flex shrink-0 cursor-pointer items-center gap-1 px-1 text-xs text-muted"
+                    title="Disabled workflows are not generated"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={wf.enabled}
+                      onChange={(e) => setEnabled(wf.id, e.target.checked)}
+                      className="h-3.5 w-3.5 accent-[var(--c-accent)]"
+                    />
+                    <span className="hidden @[740px]:inline">Enabled</span>
                   </label>
-                  <div className="mx-1 h-5 w-px bg-border" />
+
+                  <span role="separator" aria-orientation="vertical" className="mx-0.5 h-4 border-l border-border" />
+
                   <div className="relative">
                     <button
+                      type="button"
                       data-testid="wf-status"
-                      onClick={() => setShowIssues(!showIssues)}
+                      onClick={() => {
+                        setShowEntitiesMenu(false);
+                        setShowIssues((v) => !v);
+                      }}
                       aria-expanded={showIssues}
-                      className={`flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium ${errors ? 'text-danger hover:bg-danger/10' : issues.length ? 'text-warning hover:bg-warning/10' : 'text-success'}`}
+                      className={`flex min-h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-xs font-medium transition-colors ${
+                        errors
+                          ? 'text-danger hover:bg-danger/10'
+                          : issues.length
+                            ? 'text-warning hover:bg-warning/10'
+                            : 'text-success hover:bg-success/10'
+                      }`}
                     >
-                      {issues.length ? <AlertTriangle size={14} /> : <CheckCircle2 size={14} />}
-                      {issues.length ? `${issues.length} problem${issues.length > 1 ? 's' : ''}` : 'Ready'}
+                      {issues.length ? (
+                        <AlertTriangle size={13} aria-hidden="true" />
+                      ) : (
+                        <CheckCircle2 size={13} aria-hidden="true" />
+                      )}
+                      <span>{issues.length ? `${issues.length} problem${issues.length > 1 ? 's' : ''}` : 'Ready'}</span>
                     </button>
                     {showIssues && issues.length > 0 && (
-                      <ul className="absolute left-0 top-10 w-80 space-y-0.5 rounded-lg border border-border bg-surface p-1.5 shadow-xl" aria-label="Problems">
+                      <ul
+                        className="scroll-thin absolute left-0 top-9 z-30 max-h-72 w-80 space-y-0.5 overflow-y-auto rounded-lg border border-border bg-surface p-1.5 shadow-xl"
+                        aria-label="Problems"
+                      >
                         {issues.map((i, k) => {
                           const n = wf.nodes.find((x) => x.id === i.nodeId);
                           return (
                             <li key={k}>
-                              <button onClick={() => (i.nodeId ? focusNode(i.nodeId) : setShowIssues(false))} className="w-full rounded-md px-2 py-1.5 text-left hover:bg-surface-hover">
-                                <div className={`text-xs ${i.level === 'error' ? 'text-danger' : 'text-warning'}`}>{i.message}</div>
+                              <button
+                                type="button"
+                                onClick={() => (i.nodeId ? focusNode(i.nodeId) : setShowIssues(false))}
+                                className="w-full rounded-md px-2 py-1.5 text-left hover:bg-surface-hover"
+                              >
+                                <div className={`text-xs ${i.level === 'error' ? 'text-danger' : 'text-warning'}`}>
+                                  {i.message}
+                                </div>
                                 {n && <div className="text-[0.7rem] text-muted">{n.data.title}</div>}
                               </button>
                             </li>
@@ -468,62 +722,136 @@ export const WorkflowWorkspace: React.FC = () => {
                       </ul>
                     )}
                   </div>
-                  <div className="mx-1 h-5 w-px bg-border" />
-                  <Tool onClick={undo} label="Undo (Ctrl+Z)" disabled={!history?.past.length}>
-                    <Undo2 size={15} />
-                  </Tool>
-                  <Tool onClick={redo} label="Redo (Ctrl+Shift+Z)" disabled={!history?.future.length}>
-                    <Redo2 size={15} />
-                  </Tool>
-                  <Tool onClick={tidy} label="Tidy up layout" text="Tidy">
-                    <LayoutGrid size={15} />
-                  </Tool>
+
+                  <EntityUsageMenu
+                    usage={entityUsage}
+                    open={showEntitiesMenu}
+                    onToggle={() => {
+                      setShowIssues(false);
+                      setShowEntitiesMenu((v) => !v);
+                    }}
+                    onClose={() => setShowEntitiesMenu(false)}
+                    onJumpToErd={jumpToErdEntity}
+                  />
                 </div>
-                <div className="pointer-events-auto flex items-center gap-1 rounded-lg border border-border bg-surface/95 p-1 shadow-lg backdrop-blur">
-                  <Tool onClick={() => setPanel(panel === 'stateMachines' ? null : 'stateMachines')} label="State machines" text="States" active={panel === 'stateMachines'}>
-                    <GitCommit size={15} />
-                  </Tool>
-                  <Tool onClick={() => setPanel(panel === 'backgroundJob' ? null : 'backgroundJob')} label="Background jobs" text="Jobs" active={panel === 'backgroundJob'}>
-                    <Clock size={15} />
-                  </Tool>
-                  <div className="mx-1 h-5 w-px bg-border" />
-                  <Tool onClick={() => setPanel(panel === 'test' ? null : 'test')} label="Test run" text="Test" active={panel === 'test'}>
-                    <FlaskConical size={15} />
-                  </Tool>
-                  <Tool onClick={() => setPanel(panel === 'code' ? null : 'code')} label="Generated code" text="Code" active={panel === 'code'}>
-                    <FileCode2 size={15} />
-                  </Tool>
+
+                {/* Right cluster: canvas history/layout + right-drawer panels */}
+                <div className="flex shrink-0 items-center gap-1">
+                  <div role="group" aria-label="History and layout" className="flex items-center gap-0.5">
+                    <Tool onClick={undo} label="Undo (Ctrl+Z)" disabled={!history?.past.length}>
+                      <Undo2 size={14} aria-hidden="true" />
+                    </Tool>
+                    <Tool onClick={redo} label="Redo (Ctrl+Shift+Z)" disabled={!history?.future.length}>
+                      <Redo2 size={14} aria-hidden="true" />
+                    </Tool>
+                    <Tool onClick={tidy} label="Tidy up layout" text="Tidy">
+                      <LayoutGrid size={14} aria-hidden="true" />
+                    </Tool>
+                    <FitViewTool />
+                    <Tool
+                      onClick={() => setShowMinimap((m) => !m)}
+                      label={showMinimap ? 'Hide minimap' : 'Show minimap'}
+                      active={showMinimap}
+                    >
+                      <MapIcon size={14} aria-hidden="true" />
+                    </Tool>
+                  </div>
+
+                  <span role="separator" aria-orientation="vertical" className="mx-0.5 h-4 border-l border-border" />
+
+                  <div role="group" aria-label="Workflow panels" className="flex items-center gap-0.5">
+                    <Tool
+                      onClick={() => setPanel(panel === 'stateMachines' ? null : 'stateMachines')}
+                      label="State machines"
+                      text="States"
+                      active={panel === 'stateMachines'}
+                      badge={wf.stateMachines?.length ? wf.stateMachines.length : undefined}
+                    >
+                      <GitCommit size={14} aria-hidden="true" />
+                    </Tool>
+                    <Tool
+                      onClick={() => setPanel(panel === 'backgroundJob' ? null : 'backgroundJob')}
+                      label="Background jobs"
+                      text="Jobs"
+                      active={panel === 'backgroundJob'}
+                      badge={wf.backgroundJob?.enabled ? 'ON' : undefined}
+                    >
+                      <Clock size={14} aria-hidden="true" />
+                    </Tool>
+                    <Tool
+                      onClick={() => setPanel(panel === 'test' ? null : 'test')}
+                      label="Test run"
+                      text="Test"
+                      active={panel === 'test'}
+                    >
+                      <FlaskConical size={14} aria-hidden="true" />
+                    </Tool>
+                    <Tool
+                      onClick={() => setPanel(panel === 'code' ? null : 'code')}
+                      label="Generated code"
+                      text="Code"
+                      active={panel === 'code'}
+                    >
+                      <FileCode2 size={14} aria-hidden="true" />
+                    </Tool>
+                  </div>
                 </div>
+              </div>
+
+              {/* Canvas + Docked right panel */}
+              <div className="flex min-h-0 flex-1">
+                <Canvas wf={wf} showMinimap={showMinimap} />
+
+                {panelOpen && (
+                  <aside
+                    className={`shrink-0 border-l border-border bg-surface ${
+                      panel === 'code' ? 'w-[min(560px,50vw)]' : 'w-[min(380px,46vw)]'
+                    }`}
+                    aria-label={
+                      panel === 'step'
+                        ? 'Step settings'
+                        : panel === 'test'
+                          ? 'Test run'
+                          : panel === 'code'
+                            ? 'Generated code'
+                            : panel === 'stateMachines'
+                              ? 'State machines'
+                              : 'Background jobs'
+                    }
+                  >
+                    {panel === 'step' && selected && (
+                      <StepInspector
+                        key={selected.id}
+                        node={selected}
+                        issues={byNode.get(selected.id) || []}
+                        entities={entities}
+                        onClose={() => setPanel(null)}
+                      />
+                    )}
+                    {panel === 'test' && (
+                      <TestPanel
+                        key={wf.id}
+                        wf={wf}
+                        entities={entities}
+                        issues={issues}
+                        onClose={() => setPanel(null)}
+                        onSelect={(id) => selectNode(id)}
+                      />
+                    )}
+                    {panel === 'code' && (
+                      <CodePanel workflows={workflows} active={wf} entities={entities} onClose={() => setPanel(null)} />
+                    )}
+                    {panel === 'stateMachines' && (
+                      <StateMachinePanel wf={wf} entities={entities} issues={issues} onClose={() => setPanel(null)} />
+                    )}
+                    {panel === 'backgroundJob' && <BackgroundJobPanel wf={wf} onClose={() => setPanel(null)} />}
+                  </aside>
+                )}
               </div>
             </ReactFlowProvider>
           </IssuesContext.Provider>
         )}
       </div>
-
-      {wf && panelOpen && (
-        <aside
-          className={`shrink-0 border-l border-border bg-surface ${panel === 'code' ? 'w-[min(560px,45vw)]' : 'w-[380px]'}`}
-          aria-label={
-            panel === 'step'
-              ? 'Step settings'
-              : panel === 'test'
-              ? 'Test run'
-              : panel === 'code'
-              ? 'Generated code'
-              : panel === 'stateMachines'
-              ? 'State machines'
-              : 'Background jobs'
-          }
-        >
-          {panel === 'step' && selected && (
-            <StepInspector key={selected.id} node={selected} issues={byNode.get(selected.id) || []} entities={entities} onClose={() => setPanel(null)} />
-          )}
-          {panel === 'test' && <TestPanel key={wf.id} wf={wf} entities={entities} issues={issues} onClose={() => setPanel(null)} onSelect={(id) => selectNode(id)} />}
-          {panel === 'code' && <CodePanel workflows={workflows} active={wf} entities={entities} onClose={() => setPanel(null)} />}
-          {panel === 'stateMachines' && <StateMachinePanel wf={wf} entities={entities} issues={issues} onClose={() => setPanel(null)} />}
-          {panel === 'backgroundJob' && <BackgroundJobPanel wf={wf} onClose={() => setPanel(null)} />}
-        </aside>
-      )}
 
       <StepPicker />
       {dialog && <NewWorkflowDialog open onClose={() => setDialog(false)} />}

@@ -5,7 +5,9 @@ import { CATEGORY_META, NODE_DEFS, isTrigger, type NodeCategory } from '../../wo
 import useWorkflowStore from '../../store/useWorkflowStore';
 import { ICONS, useWorkflowUi } from './shared';
 
-const W = 300;
+const W = 304;
+const MAX_H = 420;
+const VIEW_PAD = 12;
 
 /** Searchable popover listing the step types. Opened from "+" buttons on nodes and edges. */
 export const StepPicker: React.FC = () => {
@@ -22,6 +24,7 @@ const PickerBody: React.FC = () => {
   const [q, setQ] = useState('');
   const [active, setActive] = useState(0);
   const ref = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   const items = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -30,14 +33,25 @@ const PickerBody: React.FC = () => {
     );
   }, [q]);
 
+  // Register outside-click dismissal on the next frame so the opening pointer event can never close the picker.
   useEffect(() => {
     if (!picker) return;
-    const onDown = (e: MouseEvent) => {
-      const t = e.target as HTMLElement;
-      if (ref.current && !ref.current.contains(t) && !t.closest?.('[data-picker-trigger]')) close();
+    let attached = false;
+    const onDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (!(target instanceof Element)) return;
+      if (ref.current?.contains(target) || target.closest('[data-picker-trigger]')) return;
+      close();
     };
-    window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
+    const raf = window.requestAnimationFrame(() => {
+      attached = true;
+      window.addEventListener('pointerdown', onDown, true);
+      inputRef.current?.focus({ preventScroll: true });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+      if (attached) window.removeEventListener('pointerdown', onDown, true);
+    };
   }, [picker, close]);
 
   if (!picker) return null;
@@ -48,9 +62,18 @@ const PickerBody: React.FC = () => {
     if (id) setPanel('step');
   };
 
-  const left = Math.min(Math.max(8, picker.x - W / 2), window.innerWidth - W - 8);
-  const maxH = Math.max(220, window.innerHeight - picker.y - 12);
-  const top = picker.y + Math.min(maxH, 420) > window.innerHeight ? Math.max(8, window.innerHeight - 432) : picker.y;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const width = Math.min(W, Math.max(240, vw - VIEW_PAD * 2));
+  const left = Math.min(Math.max(VIEW_PAD, picker.x - width / 2), Math.max(VIEW_PAD, vw - width - VIEW_PAD));
+
+  const spaceBelow = vh - picker.anchorBottom - VIEW_PAD - 6;
+  const spaceAbove = picker.anchorTop - VIEW_PAD - 6;
+  const placeBelow = spaceBelow >= 260 || spaceBelow >= spaceAbove;
+  const maxHeight = Math.max(180, Math.min(MAX_H, placeBelow ? spaceBelow : spaceAbove));
+  const top = placeBelow
+    ? Math.min(picker.anchorBottom + 6, Math.max(VIEW_PAD, vh - maxHeight - VIEW_PAD))
+    : Math.max(VIEW_PAD, picker.anchorTop - maxHeight - 6);
 
   const groups = (Object.keys(CATEGORY_META) as NodeCategory[])
     .map((cat) => ({ cat, defs: items.filter((d) => d.category === cat) }))
@@ -62,22 +85,25 @@ const PickerBody: React.FC = () => {
       role="dialog"
       aria-label="Add a step"
       className="fixed z-[100] flex flex-col overflow-hidden rounded-lg border border-border bg-surface shadow-2xl"
-      style={{ left, top, width: W, maxHeight: Math.min(maxH, 420) }}
+      style={{ left, top, width, maxHeight }}
     >
       <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-        <Search size={14} className="text-subtle" />
+        <Search size={14} className="shrink-0 text-subtle" aria-hidden="true" />
         <input
-          autoFocus
+          ref={inputRef}
           value={q}
           onChange={(e) => {
             setQ(e.target.value);
             setActive(0);
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Escape') close();
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              close();
+            }
             if (e.key === 'ArrowDown') {
               e.preventDefault();
-              setActive((a) => Math.min(a + 1, items.length - 1));
+              setActive((a) => Math.min(a + 1, Math.max(0, items.length - 1)));
             }
             if (e.key === 'ArrowUp') {
               e.preventDefault();
@@ -90,7 +116,7 @@ const PickerBody: React.FC = () => {
           className="w-full bg-transparent text-sm text-content outline-none placeholder:text-subtle"
         />
       </div>
-      <div className="overflow-y-auto py-1" role="listbox">
+      <div className="scroll-thin overflow-y-auto py-1" role="listbox">
         {groups.length === 0 && <div className="px-3 py-4 text-center text-xs text-muted">No matching steps</div>}
         {groups.map((g) => (
           <div key={g.cat}>
@@ -103,6 +129,7 @@ const PickerBody: React.FC = () => {
               return (
                 <button
                   key={d.kind}
+                  type="button"
                   role="option"
                   aria-selected={idx === active}
                   onMouseEnter={() => setActive(idx)}
@@ -113,7 +140,7 @@ const PickerBody: React.FC = () => {
                     className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded"
                     style={{ background: `${CATEGORY_META[d.category].color}22`, color: CATEGORY_META[d.category].color }}
                   >
-                    <Icon size={13} />
+                    <Icon size={13} aria-hidden="true" />
                   </span>
                   <span className="min-w-0">
                     <span className="block text-sm text-content">{d.label}</span>

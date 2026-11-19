@@ -18,6 +18,22 @@ const BRANCH_LABELS: Record<string, string> = {
   failed: 'Failed',
 };
 
+const BRANCH_PILL_STYLES: Record<string, string> = {
+  true: 'border-success/40 bg-success/10 text-success',
+  ok: 'border-success/40 bg-success/10 text-success',
+  false: 'border-border-strong bg-surface-2 text-muted',
+  failed: 'border-danger/40 bg-danger/10 text-danger',
+  each: 'border-accent/40 bg-accent/10 text-accent',
+  done: 'border-border-strong bg-surface-2 text-muted',
+};
+
+const BRANCH_EDGE_STROKE: Record<string, string> = {
+  true: 'color-mix(in srgb, var(--c-success) 60%, var(--c-border-strong))',
+  ok: 'color-mix(in srgb, var(--c-success) 60%, var(--c-border-strong))',
+  failed: 'color-mix(in srgb, var(--c-danger) 55%, var(--c-border-strong))',
+  each: 'color-mix(in srgb, var(--c-accent) 60%, var(--c-border-strong))',
+};
+
 export const WorkflowNodeCard = memo(function WorkflowNodeCard({ id, data, selected }: NodeProps) {
   const d = data as WFNode['data'];
   const def = getNodeDef(d.kind);
@@ -58,7 +74,7 @@ export const WorkflowNodeCard = memo(function WorkflowNodeCard({ id, data, selec
           className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md"
           style={{ background: `${color}1f`, color }}
         >
-          <Icon size={16} />
+          <Icon size={16} aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
@@ -76,7 +92,7 @@ export const WorkflowNodeCard = memo(function WorkflowNodeCard({ id, data, selec
             title={issues.map((i) => i.message).join('\n')}
             className={`flex h-5 min-w-5 shrink-0 items-center justify-center gap-0.5 rounded-full px-1 text-[0.65rem] font-bold text-white ${errors.length ? 'bg-danger' : 'bg-warning'}`}
           >
-            <AlertTriangle size={10} />
+            <AlertTriangle size={10} aria-hidden="true" />
             {issues.length}
           </span>
         )}
@@ -85,12 +101,13 @@ export const WorkflowNodeCard = memo(function WorkflowNodeCard({ id, data, selec
       {def.outputs.map((o, i) => {
         const left = `${((i + 1) * 100) / (def.outputs.length + 1)}%`;
         const multi = def.outputs.length > 1;
+        const pillTone = BRANCH_PILL_STYLES[o.id] ?? 'border-border bg-surface-2 text-muted';
         return (
           <React.Fragment key={o.id}>
             <Handle type="source" position={Position.Bottom} id={o.id} style={{ left }} />
             {multi && (
               <span
-                className="pointer-events-none absolute -bottom-5 -translate-x-1/2 whitespace-nowrap text-[0.65rem] font-medium text-muted"
+                className={`pointer-events-none absolute -bottom-6 z-[2] -translate-x-1/2 whitespace-nowrap rounded-full border px-2 py-0.5 text-[0.62rem] font-semibold leading-none shadow-xs ${pillTone}`}
                 style={{ left }}
               >
                 {o.label}
@@ -103,19 +120,21 @@ export const WorkflowNodeCard = memo(function WorkflowNodeCard({ id, data, selec
                 aria-label={`Add step after ${d.title}${multi ? ` (${o.label})` : ''}`}
                 title={`Add a step${multi ? ` for "${o.label}"` : ''}`}
                 onPointerDown={(e) => {
-                  // Open on pointer-down: a click could miss if selection changes resize the canvas mid-click.
                   e.stopPropagation();
                   if (e.button === 0) openPicker(e.currentTarget, { after: { nodeId: id, handle: o.id } });
                 }}
-                onMouseDown={(e) => e.preventDefault() /* keep focus in the picker's search box */}
+                onMouseDown={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                }}
                 onClick={(e) => {
                   e.stopPropagation();
                   if (e.detail === 0) openPicker(e.currentTarget, { after: { nodeId: id, handle: o.id } });
                 }}
                 className="nodrag nopan absolute flex h-6 w-6 -translate-x-1/2 items-center justify-center rounded-full border border-dashed border-border-strong bg-surface text-muted shadow-sm transition-colors hover:border-accent hover:bg-accent hover:text-white"
-                style={{ left, bottom: multi ? -52 : -40 }}
+                style={{ left, bottom: multi ? -56 : -40 }}
               >
-                <Plus size={13} />
+                <Plus size={13} aria-hidden="true" />
               </button>
             )}
           </React.Fragment>
@@ -127,17 +146,37 @@ export const WorkflowNodeCard = memo(function WorkflowNodeCard({ id, data, selec
 
 export const WorkflowEdge = memo(function WorkflowEdge(props: EdgeProps) {
   const { id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, selected, sourceHandleId } = props;
-  const [path, labelX, labelY] = getSmoothStepPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, borderRadius: 10 });
+  const [path, labelX, labelY] = getSmoothStepPath({
+    sourceX,
+    sourceY,
+    targetX,
+    targetY,
+    sourcePosition,
+    targetPosition,
+    borderRadius: 12,
+  });
   const openPicker = useWorkflowUi((s) => s.openPicker);
   const onRun = useWorkflowStore((s) => s.highlight?.edges.includes(id));
   const branch = sourceHandleId ? BRANCH_LABELS[sourceHandleId] : undefined;
+  const strokeColor = onRun
+    ? 'var(--c-success)'
+    : selected
+      ? 'var(--c-accent)'
+      : sourceHandleId && BRANCH_EDGE_STROKE[sourceHandleId]
+        ? BRANCH_EDGE_STROKE[sourceHandleId]
+        : undefined;
+
   return (
     <>
       <BaseEdge
         id={id}
         path={path}
         className={onRun ? 'wf-edge-run' : ''}
-        style={onRun ? { stroke: 'var(--c-success)', strokeWidth: 3 } : undefined}
+        style={
+          strokeColor
+            ? { stroke: strokeColor, strokeWidth: onRun ? 3 : selected ? 2.5 : 2 }
+            : undefined
+        }
       />
       <EdgeLabelRenderer>
         <button
@@ -149,15 +188,20 @@ export const WorkflowEdge = memo(function WorkflowEdge(props: EdgeProps) {
             e.stopPropagation();
             if (e.button === 0) openPicker(e.currentTarget, { edgeId: id });
           }}
-          onMouseDown={(e) => e.preventDefault()}
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+          }}
           onClick={(e) => {
             e.stopPropagation();
             if (e.detail === 0) openPicker(e.currentTarget, { edgeId: id });
           }}
-          className={`nodrag nopan pointer-events-auto absolute flex h-5 w-5 items-center justify-center rounded-full border bg-surface text-muted shadow-sm transition-colors hover:border-accent hover:bg-accent hover:text-white ${selected ? 'border-accent opacity-100' : 'border-border-strong opacity-70 hover:opacity-100'}`}
+          className={`nodrag nopan pointer-events-auto absolute flex h-5 w-5 items-center justify-center rounded-full border bg-surface text-muted shadow-sm transition-colors hover:border-accent hover:bg-accent hover:text-white ${
+            selected ? 'border-accent opacity-100' : 'border-border-strong opacity-80 hover:opacity-100'
+          }`}
           style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
         >
-          <Plus size={11} />
+          <Plus size={11} aria-hidden="true" />
         </button>
       </EdgeLabelRenderer>
     </>

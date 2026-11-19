@@ -349,21 +349,240 @@ export function javaClassName(name: string): string {
   return (safe || 'Untitled') + 'Workflow';
 }
 
+// ───────────────────────── Entity usage summary ─────────────────────────
+
+export interface WorkflowEntityUsage {
+  name: string;
+  exists: boolean;
+  operations: ('trigger' | 'read' | 'write' | 'stateMachine')[];
+  missingFields: string[];
+  nodeIds: string[];
+}
+
+/** Summarizes every ERD entity referenced by a workflow, including missing entities/fields. */
+export function analyzeWorkflowEntities(wf: Workflow, entities: ErdEntity[]): WorkflowEntityUsage[] {
+  const entityMap = new Map(entities.map((e) => [e.name, e]));
+  const map = new Map<
+    string,
+    { ops: Set<WorkflowEntityUsage['operations'][number]>; missingFields: Set<string>; nodeIds: Set<string> }
+  >();
+
+  const touch = (
+    name: string | undefined,
+    op: WorkflowEntityUsage['operations'][number],
+    nodeId?: string,
+    fieldsToCheck?: (string | undefined)[],
+  ) => {
+    if (!name) return;
+    let entry = map.get(name);
+    if (!entry) {
+      entry = { ops: new Set(), missingFields: new Set(), nodeIds: new Set() };
+      map.set(name, entry);
+    }
+    entry.ops.add(op);
+    if (nodeId) entry.nodeIds.add(nodeId);
+    const ent = entityMap.get(name);
+    if (ent && fieldsToCheck?.length) {
+      const known = new Set(ent.attributes.map((a) => a.name));
+      for (const f of fieldsToCheck) {
+        if (f && !known.has(f)) entry.missingFields.add(f);
+      }
+    }
+  };
+
+  for (const node of wf.nodes) {
+    const c = node.data.config;
+    switch (node.data.kind) {
+      case 'trigger.entity':
+        touch(c.entity, 'trigger', node.id);
+        break;
+      case 'data.find':
+        touch(c.entity, 'read', node.id, [
+          ...(c.filters?.map((f) => f.field) ?? []),
+          c.mode !== 'byId' ? c.sortField : undefined,
+        ]);
+        break;
+      case 'data.create':
+      case 'data.update':
+        touch(c.entity, 'write', node.id, c.fields?.map((f) => f.name));
+        break;
+      case 'data.delete':
+        touch(c.entity, 'write', node.id);
+        break;
+      case 'state.transition': {
+        const sm = (wf.stateMachines ?? []).find((m) => m.id === c.stateMachineId);
+        if (sm) touch(sm.entity, 'stateMachine', node.id, [sm.field]);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  for (const sm of wf.stateMachines ?? []) {
+    touch(sm.entity, 'stateMachine', undefined, [sm.field]);
+  }
+
+  return Array.from(map.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, info]) => ({
+      name,
+      exists: entityMap.has(name),
+      operations: Array.from(info.ops),
+      missingFields: Array.from(info.missingFields),
+      nodeIds: Array.from(info.nodeIds),
+    }));
+}
+
 // ───────────────────────── Layout ─────────────────────────
 
+const H_GAP = 64;
+const V_GAP_SINGLE = 60;
+const V_GAP_MULTI = 88;
+const HANDLE_ORDER = ['next', 'true', 'each', 'ok', 'false', 'done', 'failed'];
+
+function handleRank(node: WFNode | undefined, handleId: string): number {
+  if (node) {
+    const idx = getNodeDef(node.data.kind).outputs.findIndex((o) => o.id === handleId);
+    if (idx !== -1) return idx;
+  }
+  const fallback = HANDLE_ORDER.indexOf(handleId);
+  return fallback === -1 ? 99 : fallback;
+}
+
+function verticalStep(node: WFNode): number {
+  const outputs = getNodeDef(node.data.kind).outputs.length;
+  return NODE_H + (outputs > 1 ? V_GAP_MULTI : V_GAP_SINGLE);
+}
+
+/**
+ * Deterministic top-down layout.
+ * Uses an ordered left-to-right tree layout when the workflow has no merged paths (preventing
+ * Dagre from flipping heavy branches and crossing smooth-step edges), and falls back to Dagre
+ * with effective node heights for DAGs with merged edges.
+ */
 export function layoutNodes(nodes: WFNode[], edges: WFEdge[]): WFNode[] {
+  if (nodes.length === 0) return nodes;
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const trigger = triggerOf({ nodes });
+
+  // Check whether the reachable subgraph from the trigger is a tree (in-degree <= 1, acyclic).
+  const isTree = (() => {
+    if (!trigger) return false;
+    const seen = new Set<string>();
+    const stack = [trigger.id];
+    while (stack.length) {
+      const id = stack.pop()!;
+      if (seen.has(id)) return false;
+      seen.add(id);
+      for (const e of edges) {
+        if (e.source === id && byId.has(e.target)) stack.push(e.target);
+      }
+    }
+    return true;
+  })();
+
+  if (isTree && trigger) {
+    const childrenOf = new Map<string, { edge: WFEdge; target: WFNode; handleIndex: number }[]>();
+    for (const n of nodes) {
+      const outs = edges
+        .filter((e) => e.source === n.id && byId.has(e.target))
+        .sort((a, b) => handleRank(n, a.sourceHandle) - handleRank(n, b.sourceHandle))
+        .map((edge) => ({
+          edge,
+          target: byId.get(edge.target)!,
+          handleIndex: handleRank(n, edge.sourceHandle),
+        }));
+      childrenOf.set(n.id, outs);
+    }
+
+    interface Box {
+      width: number;
+      anchorX: number; // root node left x relative to box left
+      positions: Map<string, { x: number; y: number }>;
+    }
+
+    const layoutSubtree = (id: string, topY: number): Box => {
+      const node = byId.get(id)!;
+      const kids = childrenOf.get(id) ?? [];
+      const positions = new Map<string, { x: number; y: number }>();
+
+      if (kids.length === 0) {
+        positions.set(id, { x: 0, y: topY });
+        return { width: NODE_W, anchorX: 0, positions };
+      }
+
+      const nextY = topY + verticalStep(node);
+      const childBoxes = kids.map((k) => ({ ...k, box: layoutSubtree(k.target.id, nextY) }));
+
+      if (childBoxes.length === 1) {
+        const only = childBoxes[0];
+        const totalOutputs = getNodeDef(node.data.kind).outputs.length;
+        // Slightly bias a single connected branch under its own handle (left vs right) so the sibling "+" has breathing room.
+        const handleShift =
+          totalOutputs > 1 ? (only.handleIndex === 0 ? Math.round(NODE_W * 0.16) : -Math.round(NODE_W * 0.16)) : 0;
+        const desiredRootX = only.box.anchorX + handleShift;
+        const minShift = Math.max(0, -desiredRootX);
+        const rootX = desiredRootX + minShift;
+        positions.set(id, { x: rootX, y: topY });
+        only.box.positions.forEach((p, cid) => positions.set(cid, { x: p.x + minShift, y: p.y }));
+        const width = Math.max(rootX + NODE_W, only.box.width + minShift);
+        return { width, anchorX: rootX, positions };
+      }
+
+      // Place child subtrees strictly left-to-right in handle order.
+      let cursorX = 0;
+      const placedCenters: number[] = [];
+      for (const cb of childBoxes) {
+        const offsetX = cursorX;
+        cb.box.positions.forEach((p, cid) => positions.set(cid, { x: p.x + offsetX, y: p.y }));
+        placedCenters.push(offsetX + cb.box.anchorX + NODE_W / 2);
+        cursorX += cb.box.width + H_GAP;
+      }
+      const totalWidth = Math.max(NODE_W, cursorX - H_GAP);
+      const midCenter = (placedCenters[0] + placedCenters[placedCenters.length - 1]) / 2;
+      const rootX = Math.max(0, Math.min(totalWidth - NODE_W, Math.round(midCenter - NODE_W / 2)));
+      positions.set(id, { x: rootX, y: topY });
+      return { width: totalWidth, anchorX: rootX, positions };
+    };
+
+    const tree = layoutSubtree(trigger.id, 0);
+    // Place any disconnected orphan nodes cleanly to the right of the main tree.
+    let orphanX = tree.width + H_GAP + 40;
+    let orphanY = 0;
+    for (const n of nodes) {
+      if (!tree.positions.has(n.id)) {
+        tree.positions.set(n.id, { x: orphanX, y: orphanY });
+        orphanY += verticalStep(n);
+        if (orphanY > 600) {
+          orphanY = 0;
+          orphanX += NODE_W + H_GAP;
+        }
+      }
+    }
+
+    return nodes.map((n) => {
+      const p = tree.positions.get(n.id);
+      return p ? { ...n, position: { x: Math.round(p.x), y: Math.round(p.y) } } : n;
+    });
+  }
+
+  // Fallback for DAGs with merged edges: Dagre with effective multi-output heights.
   const g = new dagre.graphlib.Graph();
   g.setDefaultEdgeLabel(() => ({}));
-  g.setGraph({ rankdir: 'TB', nodesep: 56, ranksep: 72 });
-  nodes.forEach((n) => g.setNode(n.id, { width: NODE_W, height: NODE_H }));
-  // Order branch edges so "Yes"/"Each"/"Success" land on the left.
-  const order = ['next', 'true', 'each', 'ok', 'false', 'done', 'failed'];
+  g.setGraph({ rankdir: 'TB', nodesep: H_GAP, ranksep: 88 });
+  nodes.forEach((n) => {
+    const multi = getNodeDef(n.data.kind).outputs.length > 1;
+    g.setNode(n.id, { width: NODE_W, height: NODE_H + (multi ? 54 : 24) });
+  });
   [...edges]
-    .sort((a, b) => order.indexOf(a.sourceHandle) - order.indexOf(b.sourceHandle))
+    .sort((a, b) => handleRank(byId.get(a.source), a.sourceHandle) - handleRank(byId.get(b.source), b.sourceHandle))
     .forEach((e) => g.setEdge(e.source, e.target));
   dagre.layout(g);
   return nodes.map((n) => {
     const p = g.node(n.id);
-    return p ? { ...n, position: { x: Math.round(p.x - NODE_W / 2), y: Math.round(p.y - NODE_H / 2) } } : n;
+    const multi = getNodeDef(n.data.kind).outputs.length > 1;
+    const effH = NODE_H + (multi ? 54 : 24);
+    return p ? { ...n, position: { x: Math.round(p.x - NODE_W / 2), y: Math.round(p.y - effH / 2) } } : n;
   });
 }

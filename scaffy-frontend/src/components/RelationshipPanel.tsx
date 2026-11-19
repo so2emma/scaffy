@@ -1,17 +1,39 @@
-import React from 'react';
+import React, { useId } from 'react';
+import { ArrowRight, Trash2 } from 'lucide-react';
 import { useDiagramStore, RelationshipConfig } from '../store/useDiagramStore';
-import { Trash2, X } from 'lucide-react';
+import { EDGE_LABELS, RelationshipType, getRelationshipColor } from './RelationshipEdge';
 
 export const RelationshipPanel: React.FC = () => {
+  const idPrefix = useId();
   const selectedEdgeId = useDiagramStore((state) => state.selectedEdgeId);
-  const setSelectedEdgeId = useDiagramStore((state) => state.setSelectedEdgeId);
   const edges = useDiagramStore((state) => state.edges);
   const nodes = useDiagramStore((state) => state.nodes);
+  const theme = useDiagramStore((state) => state.theme);
   const updateRelationship = useDiagramStore((state) => state.updateRelationship);
   const removeRelationship = useDiagramStore((state) => state.removeRelationship);
+  const commitEditSession = useDiagramStore((state) => state.commitEditSession);
+  const focusEntity = useDiagramStore((state) => state.focusEntity);
+  const setInspectorTab = useDiagramStore((state) => state.setInspectorTab);
 
   const edge = edges.find((e) => e.id === selectedEdgeId);
-  if (!edge) return null;
+  if (!edge) {
+    return (
+      <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border bg-surface-2 px-4 py-10 text-center">
+        <p className="text-sm font-medium text-content">No relationship selected</p>
+        <p className="text-xs text-muted">
+          Click any relationship line or cardinality badge on the canvas to configure mappings,
+          optionality, and cascade rules.
+        </p>
+        <button
+          type="button"
+          onClick={() => setInspectorTab('details')}
+          className="btn btn-secondary btn-sm mt-1"
+        >
+          View Schema Details
+        </button>
+      </div>
+    );
+  }
 
   const sourceNode = nodes.find((n) => n.id === edge.source);
   const targetNode = nodes.find((n) => n.id === edge.target);
@@ -19,7 +41,11 @@ export const RelationshipPanel: React.FC = () => {
 
   if (!sourceNode || !targetNode || !config) return null;
 
-  const handleTypeChange = (type: any) => updateRelationship(edge.id, { type });
+  const relType = (config.type || 'ONE_TO_MANY') as RelationshipType;
+  const edgeColor = getRelationshipColor(relType, theme);
+
+  const handleTypeChange = (type: RelationshipConfig['type']) =>
+    updateRelationship(edge.id, { type });
 
   const handleFieldChange = (key: 'fromField' | 'toField' | 'joinTable', value: string) => {
     updateRelationship(edge.id, { [key]: value });
@@ -38,26 +64,45 @@ export const RelationshipPanel: React.FC = () => {
   };
 
   return (
-    <aside className="scroll-thin absolute right-0 top-0 z-20 flex h-full w-80 flex-col gap-6 overflow-y-auto border-l border-border bg-surface p-6 shadow-2xl transition-transform duration-300 lg:w-96">
-      <div className="flex items-center justify-between">
-        <h3 className="font-display text-lg font-semibold tracking-tight text-content">Relationship Config</h3>
-        <button
-          onClick={() => setSelectedEdgeId(null)}
-          className="rounded-lg p-1.5 text-muted transition-all duration-200 hover:bg-surface-2 hover:text-content"
-          aria-label="Close"
+    <div className="flex flex-col gap-5">
+      {/* Connected Endpoints */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface-2 px-3.5 py-2.5 text-xs">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => focusEntity(sourceNode.id, true)}
+            className="rounded border border-border bg-surface px-2 py-0.5 font-semibold text-content transition-colors hover:border-accent hover:text-accent"
+          >
+            {sourceNode.data.name}
+          </button>
+          <ArrowRight size={13} className="text-subtle" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={() => focusEntity(targetNode.id, true)}
+            className="rounded border border-border bg-surface px-2 py-0.5 font-semibold text-content transition-colors hover:border-accent hover:text-accent"
+          >
+            {targetNode.data.name}
+          </button>
+        </div>
+        <span
+          style={{ color: edgeColor, borderColor: edgeColor }}
+          className="rounded border px-2 py-0.5 font-mono text-[11px] font-semibold"
         >
-          <X size={18} />
-        </button>
+          {EDGE_LABELS[relType]}
+        </span>
       </div>
 
-      <div className="card card-hover rounded-xl border border-accent/20 bg-accent/5 px-4 py-3 text-sm text-muted shadow-sm">
-        Connection: <strong className="font-semibold text-accent">{sourceNode.data.name}</strong> to{' '}
-        <strong className="font-semibold text-accent">{targetNode.data.name}</strong>
-      </div>
-
-      <div className="flex flex-col gap-2.5">
-        <label className="section-label text-xs font-semibold uppercase tracking-wider text-content">Relationship Type</label>
-        <select className="input transition-all duration-200 focus:border-accent focus:ring-2 focus:ring-accent/20" value={config.type} onChange={(e) => handleTypeChange(e.target.value)}>
+      {/* Cardinality */}
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor={`${idPrefix}-type`} className="field-label">
+          Relationship Type
+        </label>
+        <select
+          id={`${idPrefix}-type`}
+          className="select !py-2 !text-sm"
+          value={config.type}
+          onChange={(e) => handleTypeChange(e.target.value as RelationshipConfig['type'])}
+        >
           <option value="ONE_TO_ONE">One to One (1:1)</option>
           <option value="ONE_TO_MANY">One to Many (1:N)</option>
           <option value="MANY_TO_ONE">Many to One (N:1)</option>
@@ -65,84 +110,130 @@ export const RelationshipPanel: React.FC = () => {
         </select>
       </div>
 
-      <div className="card card-hover flex flex-col gap-4 rounded-xl border border-border bg-surface-2 p-4 shadow-sm">
-        <label className="section-label text-xs font-semibold uppercase tracking-wider text-content">Field Mappings</label>
+      {/* Field Mappings */}
+      <section className="flex flex-col gap-3 rounded-lg border border-border bg-surface-2 p-3.5">
+        <h4 className="section-label mb-0">Field Mappings</h4>
 
-        <div className="flex flex-col gap-2">
-          <label className="text-xs font-medium text-muted">Field name in {sourceNode.data.name} (fromField)</label>
+        <div className="flex flex-col gap-1">
+          <label htmlFor={`${idPrefix}-from`} className="text-xs font-medium text-muted">
+            Field in <strong className="text-content">{sourceNode.data.name}</strong> (fromField)
+          </label>
           <input
+            id={`${idPrefix}-from`}
             type="text"
-            className="input transition-all duration-200 focus:border-accent focus:ring-2 focus:ring-accent/20"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            className="input !bg-surface !py-1.5 font-mono !text-xs"
             value={config.fromField}
             onChange={(e) => handleFieldChange('fromField', e.target.value)}
-            placeholder="e.g. author"
+            onBlur={() => commitEditSession()}
+            placeholder="e.g. orders"
           />
         </div>
 
-        <div className="flex flex-col gap-2">
-          <label className="text-xs font-medium text-muted">Field name in {targetNode.data.name} (toField - optional)</label>
+        <div className="flex flex-col gap-1">
+          <label htmlFor={`${idPrefix}-to`} className="text-xs font-medium text-muted">
+            Field in <strong className="text-content">{targetNode.data.name}</strong> (toField —
+            optional)
+          </label>
           <input
+            id={`${idPrefix}-to`}
             type="text"
-            className="input transition-all duration-200 focus:border-accent focus:ring-2 focus:ring-accent/20"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            className="input !bg-surface !py-1.5 font-mono !text-xs"
             value={config.toField || ''}
             onChange={(e) => handleFieldChange('toField', e.target.value)}
-            placeholder="e.g. books (leave empty for unidirectional)"
+            onBlur={() => commitEditSession()}
+            placeholder="Leave empty for unidirectional"
           />
         </div>
-      </div>
+      </section>
 
-      <div className="card card-hover flex flex-col gap-3 rounded-xl border border-border bg-surface-2 p-4 shadow-sm">
-        <label className="section-label text-xs font-semibold uppercase tracking-wider text-content">Nullability (FK Optionality)</label>
+      {/* Nullability / Crow's Foot Optionality */}
+      <section className="flex flex-col gap-2.5 rounded-lg border border-border bg-surface-2 p-3.5">
+        <h4 className="section-label mb-0">Nullability (FK Optionality)</h4>
 
-        <label className="flex cursor-pointer items-center justify-between rounded-lg p-2 transition-all duration-200 hover:bg-surface-3">
-          <span className="text-xs font-medium text-muted">Is {sourceNode.data.name} reference nullable?</span>
+        <label
+          htmlFor={`${idPrefix}-from-null`}
+          className="flex cursor-pointer items-center justify-between gap-2 rounded-md border border-border bg-surface px-3 py-2 transition-colors hover:border-border-strong"
+        >
+          <div className="flex flex-col">
+            <span className="text-xs font-medium text-content">
+              {sourceNode.data.name} reference nullable
+            </span>
+            <span className="text-[11px] text-muted">
+              {config.fromNullable ? 'Optional (circle marker)' : 'Mandatory (bar marker)'}
+            </span>
+          </div>
           <input
+            id={`${idPrefix}-from-null`}
             type="checkbox"
-            className="h-4 w-4 cursor-pointer accent-accent transition-transform duration-200 hover:scale-110"
+            className="h-4 w-4 cursor-pointer accent-accent"
             checked={config.fromNullable}
             onChange={(e) => handleNullableChange('fromNullable', e.target.checked)}
           />
         </label>
 
-        <label className="flex cursor-pointer items-center justify-between rounded-lg p-2 transition-all duration-200 hover:bg-surface-3">
-          <span className="text-xs font-medium text-muted">Is {targetNode.data.name} reference nullable?</span>
+        <label
+          htmlFor={`${idPrefix}-to-null`}
+          className="flex cursor-pointer items-center justify-between gap-2 rounded-md border border-border bg-surface px-3 py-2 transition-colors hover:border-border-strong"
+        >
+          <div className="flex flex-col">
+            <span className="text-xs font-medium text-content">
+              {targetNode.data.name} reference nullable
+            </span>
+            <span className="text-[11px] text-muted">
+              {config.toNullable ? 'Optional (circle marker)' : 'Mandatory (bar marker)'}
+            </span>
+          </div>
           <input
+            id={`${idPrefix}-to-null`}
             type="checkbox"
-            className="h-4 w-4 cursor-pointer accent-accent transition-transform duration-200 hover:scale-110"
+            className="h-4 w-4 cursor-pointer accent-accent"
             checked={config.toNullable}
             onChange={(e) => handleNullableChange('toNullable', e.target.checked)}
           />
         </label>
-      </div>
+      </section>
 
       {config.type === 'MANY_TO_MANY' && (
-        <div className="card card-hover flex flex-col gap-4 rounded-xl border border-border bg-surface-2 p-4 shadow-sm">
-          <label className="section-label text-xs font-semibold uppercase tracking-wider text-content">Join Table Details</label>
-          <div className="flex flex-col gap-2">
-            <label className="text-xs font-medium text-muted">Join Table Name</label>
-            <input
-              type="text"
-              className="input transition-all duration-200 focus:border-accent focus:ring-2 focus:ring-accent/20"
-              value={config.joinTable || ''}
-              onChange={(e) => handleFieldChange('joinTable', e.target.value)}
-              placeholder="e.g. author_books"
-            />
-          </div>
-        </div>
+        <section className="flex flex-col gap-2 rounded-lg border border-border bg-surface-2 p-3.5">
+          <label htmlFor={`${idPrefix}-join`} className="field-label">
+            Join Table Name
+          </label>
+          <input
+            id={`${idPrefix}-join`}
+            type="text"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            className="input !bg-surface !py-1.5 font-mono !text-xs"
+            value={config.joinTable || ''}
+            onChange={(e) => handleFieldChange('joinTable', e.target.value)}
+            onBlur={() => commitEditSession()}
+            placeholder="e.g. author_books"
+          />
+        </section>
       )}
 
-      <div className="flex flex-col gap-3">
-        <label className="section-label text-xs font-semibold uppercase tracking-wider text-content">JPA Cascade Policies</label>
+      {/* JPA Cascade Policies */}
+      <section className="flex flex-col gap-2">
+        <span className="section-label mb-0">JPA Cascade Policies</span>
         <div className="flex flex-wrap gap-2">
           {['PERSIST', 'MERGE', 'REMOVE'].map((option) => {
             const isSelected = config.cascade?.includes(option);
             return (
               <button
                 key={option}
-                className={`rounded-lg border px-3 py-1.5 text-[0.7rem] font-semibold uppercase tracking-wide transition-all duration-200 ${
+                type="button"
+                aria-pressed={!!isSelected}
+                className={`rounded-md border px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide transition-colors ${
                   isSelected
-                    ? 'border-accent bg-accent text-white shadow-md shadow-accent/30 scale-105'
-                    : 'border-border bg-surface-2 text-muted hover:border-accent/50 hover:bg-surface-3 hover:text-content'
+                    ? 'border-accent bg-accent text-white'
+                    : 'border-border bg-surface-2 text-muted hover:border-border-strong hover:text-content'
                 }`}
                 onClick={() => handleCascadeToggle(option)}
               >
@@ -151,16 +242,18 @@ export const RelationshipPanel: React.FC = () => {
             );
           })}
         </div>
-      </div>
+      </section>
 
-      <div className="mt-auto pt-4">
+      <div className="pt-2">
         <button
-          className="btn btn-danger w-full transition-all duration-200 hover:shadow-lg"
+          type="button"
+          className="btn btn-danger w-full"
           onClick={() => removeRelationship(edge.id)}
         >
-          <Trash2 size={16} /> Delete Relationship
+          <Trash2 size={15} aria-hidden="true" />
+          <span>Delete Relationship</span>
         </button>
       </div>
-    </aside>
+    </div>
   );
 };

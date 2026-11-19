@@ -16,7 +16,6 @@ import {
 import { useDiagramStore } from '../store/useDiagramStore';
 import { EntityNode } from './EntityNode';
 import { RelationshipEdge, SmoothStepEdge } from './RelationshipEdge';
-import { ERDDetailsPanel } from './ERDDetailsPanel';
 import { toPng } from 'html-to-image';
 import { useToast } from '../hooks/useToast';
 import jsPDF from 'jspdf';
@@ -73,8 +72,7 @@ export const Canvas: React.FC<CanvasProps> = ({ onOpenImport, onOpenTemplates, o
 
   const { getNodes, fitView } = useReactFlow();
   const [isExporting, setIsExporting] = useState(false);
-  const [edgeType, setEdgeType] = useState<'relationship' | 'smoothstep'>('relationship');
-  const [isDetailsPanelOpen, setIsDetailsPanelOpen] = useState(false);
+  const [edgeType] = useState<'relationship' | 'smoothstep'>('relationship');
   const { showToast } = useToast();
 
   useEffect(() => {
@@ -251,12 +249,6 @@ export const Canvas: React.FC<CanvasProps> = ({ onOpenImport, onOpenTemplates, o
           </div>
         )}
       </ReactFlow>
-
-      {/* ERD Details Panel */}
-      <ERDDetailsPanel 
-        isOpen={isDetailsPanelOpen} 
-        onToggle={() => setIsDetailsPanelOpen(!isDetailsPanelOpen)} 
-      />
     </div>
   );
 };

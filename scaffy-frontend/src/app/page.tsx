@@ -8,8 +8,7 @@ import { Sidebar } from '../components/Sidebar';
 import { Canvas } from '../components/Canvas';
 import { ReactFlowProvider } from '@xyflow/react';
 import { ImportModal } from '../components/ImportModal';
-import { RelationshipPanel } from '../components/RelationshipPanel';
-import { ValidationErrors } from '../components/ValidationErrors';
+import { InspectorDrawer } from '../components/InspectorDrawer';
 import { CodePreviewDrawer } from '../components/CodePreviewDrawer';
 import { TemplateGalleryModal } from '../components/TemplateGalleryModal';
 import { AuthModal } from '../components/AuthModal';
@@ -83,7 +82,8 @@ function ScaffyAppContent() {
     }
   }, [theme]);
 
-  const selectedNode = nodes.find((n) => n.selected);
+  const selectedNodeId = useDiagramStore((state) => state.selectedNodeId);
+  const selectedNode = nodes.find((n) => n.id === selectedNodeId || n.selected);
   const selectedEntityName = selectedNode ? selectedNode.data.name : null;
 
   const framework = AVAILABLE_FRAMEWORKS.find((fw) => fw.id === targetFramework);
@@ -232,25 +232,28 @@ function ScaffyAppContent() {
       {/* Main workspace */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {activeTab === 'erd' ? (
-          <>
+          <ReactFlowProvider>
             <Sidebar
               onGenerate={handleGenerate}
               isGenerating={isGenerating}
               onOpenTemplates={() => setIsTemplateGalleryOpen(true)}
               onOpenProjects={() => setIsProjectsPanelOpen(true)}
             />
-            <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-              <ReactFlowProvider>
-                <Canvas
-                  onOpenImport={() => setIsImportOpen(true)}
-                  onOpenTemplates={() => setIsTemplateGalleryOpen(true)}
-                  onToggleCodePreview={() => setIsCodePreviewOpen(!isCodePreviewOpen)}
-                  isCodePreviewOpen={isCodePreviewOpen}
-                />
-              </ReactFlowProvider>
+            <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+              <div className="flex min-h-0 flex-1 overflow-hidden">
+                <div className="min-w-0 flex-1 overflow-hidden">
+                  <Canvas
+                    onOpenImport={() => setIsImportOpen(true)}
+                    onOpenTemplates={() => setIsTemplateGalleryOpen(true)}
+                    onToggleCodePreview={() => setIsCodePreviewOpen(!isCodePreviewOpen)}
+                    isCodePreviewOpen={isCodePreviewOpen}
+                  />
+                </div>
+                <InspectorDrawer />
+              </div>
               {isCodePreviewOpen && <CodePreviewDrawer selectedEntityName={selectedEntityName} />}
-            </div>
-          </>
+            </main>
+          </ReactFlowProvider>
         ) : (
           <WorkflowWorkspace />
         )}
@@ -278,24 +281,6 @@ function ScaffyAppContent() {
           isOpen={isUserTemplatesPanelOpen}
           onClose={() => setIsUserTemplatesPanelOpen(false)}
         />
-
-        {activeTab === 'erd' && <RelationshipPanel />}
-
-        {activeTab === 'erd' && (
-          <ValidationErrors
-            errors={validationErrors}
-            onErrorClick={(entityName) => {
-              const store = useDiagramStore.getState();
-              store.onNodesChange(
-                store.nodes.map(n => ({
-                  type: 'select',
-                  id: n.id,
-                  selected: n.data.name === entityName
-                }))
-              );
-            }}
-          />
-        )}
       </div>
     </div>
   );

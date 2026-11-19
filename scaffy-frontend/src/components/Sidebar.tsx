@@ -1,11 +1,13 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useDiagramStore } from '../store/useDiagramStore';
 import { useAuthStore } from '../store/useAuthStore';
+import useWorkflowStore from '../store/useWorkflowStore';
 import { FRAMEWORK_FEATURES } from '../constants/frameworkFeatures';
 import { AVAILABLE_FRAMEWORKS, FrameworkSelectorModal } from './FrameworkSelectorModal';
 import { useToast } from '../hooks/useToast';
 import { Plus, Download, Upload, FileDown, Database, ChevronRight, LayoutTemplate, Save, Cloud, Check, AlertTriangle, X } from 'lucide-react';
 import { timeAgo } from './ProjectsPanel';
+import { serializeWorkflowsForCloud } from '../utils/workflowCloudSync';
 
 interface SidebarProps {
   onGenerate: () => void;
@@ -35,6 +37,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const nodes = useDiagramStore((state) => state.nodes);
   const edges = useDiagramStore((state) => state.edges);
   const validationErrors = useDiagramStore((state) => state.validationErrors);
+  
+  // Subscribe to workflow changes for cloud auto-save
+  const workflows = useWorkflowStore((state) => state.workflows);
 
   const { user, currentProjectId, isCloudSaved, lastCloudSaveTime, setIsCloudSaved } = useAuthStore();
   const { showToast } = useToast();
@@ -89,12 +94,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const timer = setTimeout(async () => {
       try {
         const schema = useDiagramStore.getState().getDiagramSchema();
+        const workflowsJson = serializeWorkflowsForCloud();
         await fetch(`http://localhost:8080/api/projects/${currentProjectId}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
           body: JSON.stringify({
             diagramJson: JSON.stringify(schema),
+            workflowsJson: workflowsJson,
             targetFramework: schema.targetFramework,
             entityCount: schema.entities?.length ?? 0,
             versionNote: 'Auto-save',
@@ -106,7 +113,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       }
     }, 2000);
     return () => clearTimeout(timer);
-  }, [nodes, edges, projectName, targetFramework, user, currentProjectId, setIsCloudSaved]);
+  }, [nodes, edges, projectName, targetFramework, workflows, user, currentProjectId, setIsCloudSaved]);
 
   const handleCloudSaveClick = async () => {
     if (!user) return;
@@ -114,12 +121,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
       setIsManualSaving(true);
       try {
         const schema = useDiagramStore.getState().getDiagramSchema();
+        const workflowsJson = serializeWorkflowsForCloud();
         const res = await fetch(`http://localhost:8080/api/projects/${currentProjectId}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
           body: JSON.stringify({
             diagramJson: JSON.stringify(schema),
+            workflowsJson: workflowsJson,
             targetFramework: schema.targetFramework,
             entityCount: schema.entities?.length ?? 0,
             versionNote: 'Manual Save',

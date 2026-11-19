@@ -1,5 +1,6 @@
 import { useAuthStore } from '../store/useAuthStore';
 import { useDiagramStore } from '../store/useDiagramStore';
+import { serializeWorkflowsForCloud } from './workflowCloudSync';
 
 export async function autoSaveCurrentProjectToCloud(): Promise<string | null> {
   const { user, currentProjectId, setCurrentProject, setIsCloudSaved } = useAuthStore.getState();
@@ -7,6 +8,7 @@ export async function autoSaveCurrentProjectToCloud(): Promise<string | null> {
 
   const schema = useDiagramStore.getState().getDiagramSchema();
   const projectName = useDiagramStore.getState().projectName || 'My Project';
+  const workflowsJson = serializeWorkflowsForCloud();
 
   if (!currentProjectId) {
     // Create new project automatically for the authenticated user
@@ -19,6 +21,7 @@ export async function autoSaveCurrentProjectToCloud(): Promise<string | null> {
           name: projectName,
           description: 'Saved on file download',
           diagramJson: JSON.stringify(schema),
+          workflowsJson: workflowsJson,
           targetFramework: schema.targetFramework,
           entityCount: schema.entities?.length ?? 0,
           versionNote: 'Initial save on file download',
@@ -43,6 +46,7 @@ export async function autoSaveCurrentProjectToCloud(): Promise<string | null> {
         body: JSON.stringify({
           name: projectName,
           diagramJson: JSON.stringify(schema),
+          workflowsJson: workflowsJson,
           targetFramework: schema.targetFramework,
           entityCount: schema.entities?.length ?? 0,
           versionNote: 'Auto-save on file download',

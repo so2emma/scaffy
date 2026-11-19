@@ -7,6 +7,7 @@ import { useAuthStore } from '../store/useAuthStore';
 import { useDiagramStore } from '../store/useDiagramStore';
 import { useToast } from '../hooks/useToast';
 import { AVAILABLE_FRAMEWORKS } from './FrameworkSelectorModal';
+import { serializeWorkflowsForCloud, hydrateWorkflowsFromCloud } from '../utils/workflowCloudSync';
 
 interface ProjectsPanelProps {
   isOpen: boolean;
@@ -151,6 +152,7 @@ export const ProjectsPanel: React.FC<ProjectsPanelProps> = ({ isOpen, onClose })
     }
 
     const schema = getDiagramSchema();
+    const workflowsJson = serializeWorkflowsForCloud();
     if (currentProjectId && !forceNew) {
       // Overwrite existing project
       setIsSubmittingSave(true);
@@ -162,6 +164,7 @@ export const ProjectsPanel: React.FC<ProjectsPanelProps> = ({ isOpen, onClose })
           body: JSON.stringify({
             name: schema.projectName,
             diagramJson: JSON.stringify(schema),
+            workflowsJson: workflowsJson,
             targetFramework: schema.targetFramework,
             entityCount: schema.entities?.length ?? 0,
             versionNote: 'Manual Save',
@@ -196,6 +199,7 @@ export const ProjectsPanel: React.FC<ProjectsPanelProps> = ({ isOpen, onClose })
     try {
       const schema = getDiagramSchema();
       schema.projectName = newProjectName;
+      const workflowsJson = serializeWorkflowsForCloud();
 
       const res = await fetch(`${API}/api/projects`, {
         method: 'POST',
@@ -205,6 +209,7 @@ export const ProjectsPanel: React.FC<ProjectsPanelProps> = ({ isOpen, onClose })
           name: newProjectName,
           description: newProjectDesc,
           diagramJson: JSON.stringify(schema),
+          workflowsJson: workflowsJson,
           targetFramework: schema.targetFramework,
           entityCount: schema.entities?.length ?? 0,
           versionNote: 'Initial Save',
@@ -238,6 +243,7 @@ export const ProjectsPanel: React.FC<ProjectsPanelProps> = ({ isOpen, onClose })
         const fullProj = await res.json();
         const diagramData = JSON.parse(fullProj.diagramJson);
         importDiagram(diagramData);
+        hydrateWorkflowsFromCloud(fullProj.workflowsJson);
         autoLayout();
         setCurrentProject(fullProj.id, fullProj.name);
         setIsCloudSaved(true);
@@ -307,6 +313,7 @@ export const ProjectsPanel: React.FC<ProjectsPanelProps> = ({ isOpen, onClose })
           name: `${fullProj.name} (Copy)`,
           description: fullProj.description,
           diagramJson: fullProj.diagramJson,
+          workflowsJson: fullProj.workflowsJson,
           targetFramework: fullProj.targetFramework,
           entityCount: fullProj.entityCount,
           versionNote: 'Duplicated from ' + fullProj.name,

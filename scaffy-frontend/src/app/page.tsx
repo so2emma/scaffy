@@ -191,17 +191,20 @@ function ScaffyAppContent() {
   return (
     <div className={`${theme === 'dark' ? 'dark' : ''} flex h-screen w-screen flex-col bg-canvas text-content`}>
       {/* Header */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-border bg-surface px-4 sm:px-6">
-        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-            <Database size={20} />
+      <header
+        data-testid="app-header"
+        className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-3 sm:gap-4 sm:px-5"
+      >
+        <div className="flex min-w-0 shrink items-center gap-1.5 sm:gap-2.5">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary sm:h-9 sm:w-9">
+            <Database size={18} aria-hidden="true" />
           </span>
-          <span className="font-display text-lg font-bold tracking-tight">Scaffy</span>
-          <span className="hidden rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[0.65rem] text-muted sm:inline">
+          <span className="truncate font-display text-base font-bold tracking-tight sm:text-lg">Scaffy</span>
+          <span className="hidden rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[0.65rem] text-muted lg:inline">
             v1.0
           </span>
           <span
-            className="ml-1 hidden items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium md:inline-flex"
+            className="ml-0.5 hidden shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium lg:inline-flex"
             style={{
               background: `color-mix(in srgb, ${frameworkColor} 12%, transparent)`,
               color: frameworkColor,
@@ -212,40 +215,42 @@ function ScaffyAppContent() {
           </span>
         </div>
 
-        <nav className="flex items-center gap-1 rounded-lg border border-border bg-surface-2 p-1" aria-label="Designer">
+        <nav className="flex shrink-0 items-center gap-0.5 rounded-lg border border-border bg-surface-2 p-1 sm:gap-1" aria-label="Designer">
           {([
             ['erd', 'ERD Designer', Database, 0],
             ['workflow', 'Workflows', Workflow, workflowCount],
           ] as const).map(([id, label, Icon, count]) => (
             <button
               key={id}
+              type="button"
               onClick={() => setActiveTab(id)}
               aria-current={activeTab === id ? 'page' : undefined}
-              className={`flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+              className={`flex items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors sm:gap-2 sm:px-3 sm:py-1.5 sm:text-sm ${
                 activeTab === id ? 'bg-surface text-accent shadow-sm' : 'text-muted hover:text-content'
               }`}
             >
-              <Icon size={15} />
+              <Icon size={14} className="shrink-0" aria-hidden="true" />
               <span>{label}</span>
               {count > 0 && <span className="rounded-full bg-accent/15 px-1.5 text-[0.65rem] font-semibold text-accent">{count}</span>}
             </button>
           ))}
         </nav>
 
-        <div className="flex items-center gap-3">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
           <button
+            type="button"
             onClick={toggleTheme}
-            className="btn btn-secondary h-9 w-9 !p-0"
+            className="btn btn-secondary h-8 w-8 shrink-0 !p-0 sm:h-9 sm:w-9"
             title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
             aria-label="Toggle theme"
           >
-            {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+            {theme === 'dark' ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
           </button>
 
           {/* User Auth Menu or Sign In */}
           {authLoading ? (
             <div className="flex h-8 w-8 items-center justify-center rounded-full bg-surface-2 text-muted">
-              <Loader2 size={16} className="animate-spin" />
+              <Loader2 size={16} className="animate-spin" aria-hidden="true" />
             </div>
           ) : user ? (
             <UserMenu
@@ -254,10 +259,11 @@ function ScaffyAppContent() {
             />
           ) : (
             <button
+              type="button"
               onClick={() => setIsAuthModalOpen(true)}
-              className="btn btn-primary !py-1.5 !px-3.5 !text-xs font-semibold"
+              className="btn btn-primary whitespace-nowrap !px-2.5 !py-1.5 !text-xs font-semibold sm:!px-3.5"
             >
-              <LogIn size={14} />
+              <LogIn size={14} aria-hidden="true" />
               <span>Sign In</span>
             </button>
           )}

@@ -466,18 +466,18 @@ select.select option {
 /* Animations & Transitions                                            */
 /* ------------------------------------------------------------------ */
 @keyframes toast-in {
-  from { 
-    transform: translateX(110%); 
-    opacity: 0; 
+  from {
+    transform: translateY(14px);
+    opacity: 0;
   }
-  to { 
-    transform: translateX(0); 
-    opacity: 1; 
+  to {
+    transform: translateY(0);
+    opacity: 1;
   }
 }
 
 .animate-toast-in {
-  animation: toast-in 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: toast-in 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 @keyframes modal-in {

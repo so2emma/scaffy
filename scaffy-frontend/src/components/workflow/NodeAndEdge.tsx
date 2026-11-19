@@ -101,11 +101,13 @@ export const WorkflowNodeCard = memo(function WorkflowNodeCard({ id, data, selec
       {def.outputs.map((o, i) => {
         const left = `${((i + 1) * 100) / (def.outputs.length + 1)}%`;
         const multi = def.outputs.length > 1;
+        const connected = connectedHandles.has(o.id);
         const pillTone = BRANCH_PILL_STYLES[o.id] ?? 'border-border bg-surface-2 text-muted';
         return (
           <React.Fragment key={o.id}>
             <Handle type="source" position={Position.Bottom} id={o.id} style={{ left }} />
-            {multi && (
+            {/* Show bottom branch pill on unconnected outputs; connected branches display their inline label cleanly on the edge */}
+            {multi && !connected && (
               <span
                 className={`pointer-events-none absolute -bottom-7 z-[2] -translate-x-1/2 whitespace-nowrap rounded-full border px-2 py-0.5 text-[0.62rem] font-semibold leading-none shadow-xs ${pillTone}`}
                 style={{ left }}
@@ -113,7 +115,7 @@ export const WorkflowNodeCard = memo(function WorkflowNodeCard({ id, data, selec
                 {o.label}
               </span>
             )}
-            {!connectedHandles.has(o.id) && (
+            {!connected && (
               <button
                 type="button"
                 data-picker-trigger
@@ -145,7 +147,7 @@ export const WorkflowNodeCard = memo(function WorkflowNodeCard({ id, data, selec
 });
 
 export const WorkflowEdge = memo(function WorkflowEdge(props: EdgeProps) {
-  const { id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, selected, sourceHandleId } = props;
+  const { id, source, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, selected, sourceHandleId } = props;
   const [path, labelX, labelY] = getSmoothStepPath({
     sourceX,
     sourceY,
@@ -156,8 +158,19 @@ export const WorkflowEdge = memo(function WorkflowEdge(props: EdgeProps) {
     borderRadius: 12,
   });
   const openPicker = useWorkflowUi((s) => s.openPicker);
+  const wf = useActiveWorkflow();
   const onRun = useWorkflowStore((s) => s.highlight?.edges.includes(id));
-  const branch = sourceHandleId ? BRANCH_LABELS[sourceHandleId] : undefined;
+
+  // Resolve exact branch label from the source step definition (e.g. "Not allowed" for state.transition vs "Failed" for http.request)
+  const sourceNode = wf?.nodes.find((n) => n.id === source);
+  const sourceDef = sourceNode ? getNodeDef(sourceNode.data.kind) : null;
+  const branch =
+    sourceHandleId && sourceDef && sourceDef.outputs.length > 1
+      ? sourceDef.outputs.find((o) => o.id === sourceHandleId)?.label ?? BRANCH_LABELS[sourceHandleId]
+      : sourceHandleId
+        ? BRANCH_LABELS[sourceHandleId]
+        : undefined;
+  const pillTone = (sourceHandleId && BRANCH_PILL_STYLES[sourceHandleId]) ?? 'border-border-strong bg-surface text-muted';
   const strokeColor = onRun
     ? 'var(--c-success)'
     : selected
@@ -179,30 +192,42 @@ export const WorkflowEdge = memo(function WorkflowEdge(props: EdgeProps) {
         }
       />
       <EdgeLabelRenderer>
-        <button
-          type="button"
-          data-picker-trigger
-          aria-label={branch ? `Insert step on "${branch}" path` : 'Insert step here'}
-          title="Insert a step here"
-          onPointerDown={(e) => {
-            e.stopPropagation();
-            if (e.button === 0) openPicker(e.currentTarget, { edgeId: id });
-          }}
-          onMouseDown={(e) => {
-            e.stopPropagation();
-            e.preventDefault();
-          }}
-          onClick={(e) => {
-            e.stopPropagation();
-            if (e.detail === 0) openPicker(e.currentTarget, { edgeId: id });
-          }}
-          className={`nodrag nopan pointer-events-auto absolute flex h-5 w-5 items-center justify-center rounded-full border bg-surface text-muted shadow-sm transition-colors hover:border-accent hover:bg-accent hover:text-white ${
-            selected ? 'border-accent opacity-100' : 'border-border-strong opacity-80 hover:opacity-100'
-          }`}
+        <div
+          className="nodrag nopan pointer-events-auto absolute flex items-center gap-1"
           style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
         >
-          <Plus size={11} aria-hidden="true" />
-        </button>
+          {branch && (
+            <span
+              data-testid="wf-edge-label"
+              className={`pointer-events-none select-none whitespace-nowrap rounded-full border px-2 py-0.5 text-[0.62rem] font-semibold leading-none shadow-xs ${pillTone}`}
+            >
+              {branch}
+            </span>
+          )}
+          <button
+            type="button"
+            data-picker-trigger
+            aria-label={branch ? `Insert step on "${branch}" path` : 'Insert step here'}
+            title="Insert a step here"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              if (e.button === 0) openPicker(e.currentTarget, { edgeId: id });
+            }}
+            onMouseDown={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (e.detail === 0) openPicker(e.currentTarget, { edgeId: id });
+            }}
+            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border bg-surface text-muted shadow-sm transition-colors hover:border-accent hover:bg-accent hover:text-white ${
+              selected ? 'border-accent opacity-100' : 'border-border-strong opacity-85 hover:opacity-100'
+            }`}
+          >
+            <Plus size={11} aria-hidden="true" />
+          </button>
+        </div>
       </EdgeLabelRenderer>
     </>
   );

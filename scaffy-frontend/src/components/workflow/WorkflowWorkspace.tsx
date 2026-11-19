@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Background,
   BackgroundVariant,
@@ -30,6 +30,7 @@ import {
   LayoutGrid,
   Map as MapIcon,
   Maximize2,
+  MoreVertical,
   Plus,
   Redo2,
   Search,
@@ -72,6 +73,14 @@ import { ICONS, useErdEntities, useWorkflowUi } from './shared';
 const nodeTypes = { wf: WorkflowNodeCard };
 const edgeTypes = { wf: WorkflowEdge };
 const DRAG_MIME = 'application/x-scaffy-step';
+
+const subscribeNarrowViewport = (cb: () => void) => {
+  const mq = window.matchMedia('(max-width: 719px)');
+  mq.addEventListener('change', cb);
+  return () => mq.removeEventListener('change', cb);
+};
+const getNarrowViewportSnapshot = () => window.matchMedia('(max-width: 719px)').matches;
+const getNarrowViewportServerSnapshot = () => false;
 
 /** Where a step added from the palette goes: after the selected step, else at the end of the main path. */
 function appendTarget(wf: Workflow): AddStepTarget {
@@ -139,6 +148,113 @@ const FitViewTool: React.FC = () => {
     >
       <Maximize2 size={14} aria-hidden="true" />
     </Tool>
+  );
+};
+
+/** Compact overflow menu for secondary canvas controls when toolbar width < 540px. */
+const ToolbarOverflowMenu: React.FC<{
+  open: boolean;
+  onToggle: () => void;
+  onClose: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
+  onTidy: () => void;
+  enabled: boolean;
+  onToggleEnabled: () => void;
+}> = ({ open, onToggle, onClose, canUndo, canRedo, onUndo, onRedo, onTidy, enabled, onToggleEnabled }) => {
+  const { fitView } = useReactFlow();
+  return (
+    <div className="relative @[540px]:hidden">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-label="More actions"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title="More actions"
+        className={`flex min-h-7 min-w-7 items-center justify-center rounded-md px-1 text-content transition-colors ${
+          open ? 'bg-accent/15 text-accent ring-1 ring-inset ring-accent/35' : 'hover:bg-surface-hover hover:text-accent'
+        }`}
+      >
+        <MoreVertical size={14} aria-hidden="true" />
+      </button>
+      {open && (
+        <div
+          role="menu"
+          aria-label="More actions"
+          className="absolute right-0 top-9 z-30 w-44 rounded-lg border border-border bg-surface p-1 shadow-xl"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!canUndo}
+            onClick={() => {
+              onUndo();
+              onClose();
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-content hover:bg-surface-hover disabled:opacity-40"
+          >
+            <Undo2 size={13} aria-hidden="true" />
+            Undo
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!canRedo}
+            onClick={() => {
+              onRedo();
+              onClose();
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-content hover:bg-surface-hover disabled:opacity-40"
+          >
+            <Redo2 size={13} aria-hidden="true" />
+            Redo
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onTidy();
+              onClose();
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-content hover:bg-surface-hover"
+          >
+            <LayoutGrid size={13} aria-hidden="true" />
+            Tidy up layout
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              fitView({ padding: 0.18, maxZoom: 1, duration: 220 });
+              onClose();
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-content hover:bg-surface-hover"
+          >
+            <Maximize2 size={13} aria-hidden="true" />
+            Fit workflow to view
+          </button>
+          <div role="separator" className="my-1 border-t border-border" />
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={enabled}
+            onClick={() => {
+              onToggleEnabled();
+              onClose();
+            }}
+            className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs text-content hover:bg-surface-hover"
+          >
+            <span>Workflow enabled</span>
+            <span className={`font-mono text-[0.65rem] ${enabled ? 'text-success' : 'text-subtle'}`}>
+              {enabled ? 'ON' : 'OFF'}
+            </span>
+          </button>
+        </div>
+      )}
+    </div>
   );
 };
 
@@ -405,6 +521,11 @@ const Canvas: React.FC<{ wf: Workflow; showMinimap: boolean }> = ({ wf, showMini
 
   // When a newly selected step is outside the visible area, pan to it without changing zoom.
   const sel = wf.nodes.find((n) => n.selected);
+  const selRef = useRef(sel);
+  useEffect(() => {
+    selRef.current = sel;
+  }, [sel]);
+
   const selKey = sel ? `${sel.id}:${sel.position.x}:${sel.position.y}` : '';
   useEffect(() => {
     if (!sel || !wrapper.current) return;
@@ -418,6 +539,53 @@ const Canvas: React.FC<{ wf: Workflow; showMinimap: boolean }> = ({ wf, showMini
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selKey]);
+
+  // Smoothly pan/fit when the canvas resizes (e.g. opening/switching a docked right panel or collapsing the rail)
+  useEffect(() => {
+    const el = wrapper.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let lastSize: { w: number; h: number } | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect || rect.width <= 0 || rect.height <= 0) return;
+      if (!lastSize) {
+        lastSize = { w: rect.width, h: rect.height };
+        return;
+      }
+      if (Math.abs(rect.width - lastSize.w) < 24 && Math.abs(rect.height - lastSize.h) < 24) {
+        return;
+      }
+      lastSize = { w: rect.width, h: rect.height };
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        const curSel = selRef.current;
+        if (curSel) {
+          const { x, y, zoom } = getViewport();
+          const sx = curSel.position.x * zoom + x;
+          const sy = curSel.position.y * zoom + y;
+          const margin = 56;
+          if (
+            sx < margin ||
+            sy < margin ||
+            sx + NODE_W * zoom > rect.width - margin ||
+            sy + NODE_H * zoom > rect.height - margin
+          ) {
+            setCenter(curSel.position.x + NODE_W / 2, curSel.position.y + NODE_H / 2, { zoom, duration: 220 });
+          }
+        } else {
+          fitView({ padding: 0.16, maxZoom: 1, duration: 240 });
+        }
+      }, 140);
+    });
+
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      if (timer) clearTimeout(timer);
+    };
+  }, [fitView, getViewport, setCenter]);
 
   const isValidConnection: IsValidConnection = useCallback((c) => canConnect(wf, c), [wf]);
 
@@ -601,9 +769,17 @@ export const WorkflowWorkspace: React.FC = () => {
   const { showToast } = useToast();
   const [dialog, setDialog] = useState(false);
   const isDialogOpen = dialog || Boolean(pendingNewWorkflow);
-  const [collapsed, setCollapsed] = useState(false);
+  const isNarrowViewport = useSyncExternalStore(
+    subscribeNarrowViewport,
+    getNarrowViewportSnapshot,
+    getNarrowViewportServerSnapshot,
+  );
+  const [collapsedOverride, setCollapsedOverride] = useState<boolean | null>(null);
+  const collapsed = collapsedOverride ?? isNarrowViewport;
+  const setCollapsed = useCallback((v: boolean) => setCollapsedOverride(v), []);
   const [showIssues, setShowIssues] = useState(false);
   const [showEntitiesMenu, setShowEntitiesMenu] = useState(false);
+  const [showOverflowMenu, setShowOverflowMenu] = useState(false);
   const [showMinimap, setShowMinimap] = useState(true);
   const [showFrameworkPlan, setShowFrameworkPlan] = useState(false);
   const topBarRef = useRef<HTMLDivElement>(null);
@@ -617,15 +793,44 @@ export const WorkflowWorkspace: React.FC = () => {
 
   // Dismiss toolbar popovers on outside click.
   useEffect(() => {
-    if (!showIssues && !showEntitiesMenu) return;
+    if (!showIssues && !showEntitiesMenu && !showOverflowMenu) return;
     const onPointerDown = (e: PointerEvent) => {
       if (e.target instanceof Element && topBarRef.current?.contains(e.target)) return;
       setShowIssues(false);
       setShowEntitiesMenu(false);
+      setShowOverflowMenu(false);
     };
     window.addEventListener('pointerdown', onPointerDown, true);
     return () => window.removeEventListener('pointerdown', onPointerDown, true);
-  }, [showIssues, showEntitiesMenu]);
+  }, [showIssues, showEntitiesMenu, showOverflowMenu]);
+
+  // Arrow-key navigation fallback across toolbar buttons when native `focusgroup` is unavailable
+  useEffect(() => {
+    const bar = topBarRef.current;
+    if (!bar || 'focusGroup' in HTMLElement.prototype) return;
+    const getItems = () =>
+      Array.from(bar.querySelectorAll<HTMLButtonElement>('button')).filter(
+        (b) => !b.closest('[role="menu"], [role="dialog"], [aria-label="Problems"]') && b.offsetParent !== null,
+      );
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target || target.closest('input, textarea, select, [role="menu"], [role="dialog"]')) return;
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+      const items = getItems();
+      const idx = items.indexOf(target as HTMLButtonElement);
+      if (idx === -1 || items.length < 2) return;
+      const rtl = getComputedStyle(bar).direction === 'rtl';
+      let nextIdx = idx;
+      if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = items.length - 1;
+      else if (e.key === 'ArrowRight') nextIdx = (idx + (rtl ? -1 : 1) + items.length) % items.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (idx + (rtl ? 1 : -1) + items.length) % items.length;
+      e.preventDefault();
+      items[nextIdx]?.focus();
+    };
+    bar.addEventListener('keydown', onKeyDown);
+    return () => bar.removeEventListener('keydown', onKeyDown);
+  }, [wf?.id]);
 
   const allStateMachines = useMemo(
     () => collectStateMachines(workflows, projectStateMachines),
@@ -662,9 +867,10 @@ export const WorkflowWorkspace: React.FC = () => {
         e.preventDefault();
         redo();
       } else if (e.key === 'Escape') {
-        if (showIssues || showEntitiesMenu) {
+        if (showIssues || showEntitiesMenu || showOverflowMenu) {
           setShowIssues(false);
           setShowEntitiesMenu(false);
+          setShowOverflowMenu(false);
         } else if (panel) {
           setPanel(null);
         }
@@ -672,7 +878,7 @@ export const WorkflowWorkspace: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [undo, redo, panel, setPanel, showIssues, showEntitiesMenu]);
+  }, [undo, redo, panel, setPanel, showIssues, showEntitiesMenu, showOverflowMenu]);
 
   const focusNode = (id: string) => {
     selectNode(id);
@@ -755,20 +961,21 @@ export const WorkflowWorkspace: React.FC = () => {
               <div
                 ref={topBarRef}
                 role="toolbar"
+                {...({ focusgroup: 'toolbar wrap' } as Record<string, string>)}
                 aria-label="Workflow toolbar"
                 data-testid="workflow-toolbar"
                 className="@container z-20 flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-2.5"
               >
                 {/* Left cluster: name, enabled toggle, status, ERD entities */}
-                <div className="flex min-w-0 items-center gap-1.5">
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
                   <input
                     aria-label="Workflow name"
                     value={wf.name}
                     onChange={(e) => rename(wf.id, e.target.value)}
-                    className="w-28 min-w-0 rounded-md border border-transparent bg-transparent px-1.5 py-0.5 text-sm font-semibold text-content outline-none hover:border-border focus:border-border-focus @[640px]:w-40 @[920px]:w-52"
+                    className="min-w-[5.5rem] max-w-[20rem] flex-1 rounded-md border border-transparent bg-transparent px-1.5 py-0.5 text-sm font-semibold text-content outline-none hover:border-border focus:border-border-focus"
                   />
                   <label
-                    className="flex shrink-0 cursor-pointer items-center gap-1 px-1 text-xs text-muted"
+                    className="hidden shrink-0 cursor-pointer items-center gap-1 px-1 text-xs text-muted @[540px]:flex"
                     title="Disabled workflows are not generated"
                   >
                     <input
@@ -777,21 +984,22 @@ export const WorkflowWorkspace: React.FC = () => {
                       onChange={(e) => setEnabled(wf.id, e.target.checked)}
                       className="h-3.5 w-3.5 accent-[var(--c-accent)]"
                     />
-                    <span className="hidden @[740px]:inline">Enabled</span>
+                    <span className="hidden @[780px]:inline">Enabled</span>
                   </label>
 
-                  <span role="separator" aria-orientation="vertical" className="mx-0.5 h-4 border-l border-border" />
+                  <span role="separator" aria-orientation="vertical" className="mx-0.5 hidden h-4 border-l border-border @[540px]:block" />
 
-                  <div className="relative">
+                  <div className="relative shrink-0">
                     <button
                       type="button"
                       data-testid="wf-status"
                       onClick={() => {
                         setShowEntitiesMenu(false);
+                        setShowOverflowMenu(false);
                         setShowIssues((v) => !v);
                       }}
                       aria-expanded={showIssues}
-                      className={`flex min-h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-xs font-medium transition-colors ${
+                      className={`flex min-h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-xs font-medium transition-colors @[540px]:px-2 ${
                         errors
                           ? 'text-danger hover:bg-danger/10'
                           : issues.length
@@ -808,7 +1016,7 @@ export const WorkflowWorkspace: React.FC = () => {
                     </button>
                     {showIssues && issues.length > 0 && (
                       <ul
-                        className="scroll-thin absolute left-0 top-9 z-30 max-h-72 w-80 space-y-0.5 overflow-y-auto rounded-lg border border-border bg-surface p-1.5 shadow-xl"
+                        className="scroll-thin absolute left-0 top-9 z-30 max-h-72 w-[min(20rem,calc(100vw-2rem))] space-y-0.5 overflow-y-auto rounded-lg border border-border bg-surface p-1.5 shadow-xl"
                         aria-label="Problems"
                       >
                         {issues.map((i, k) => {
@@ -839,21 +1047,24 @@ export const WorkflowWorkspace: React.FC = () => {
                     )}
                   </div>
 
-                  <EntityUsageMenu
-                    usage={entityUsage}
-                    open={showEntitiesMenu}
-                    onToggle={() => {
-                      setShowIssues(false);
-                      setShowEntitiesMenu((v) => !v);
-                    }}
-                    onClose={() => setShowEntitiesMenu(false)}
-                    onJumpToErd={jumpToErdEntity}
-                  />
+                  <div className="hidden shrink-0 @[460px]:block">
+                    <EntityUsageMenu
+                      usage={entityUsage}
+                      open={showEntitiesMenu}
+                      onToggle={() => {
+                        setShowIssues(false);
+                        setShowOverflowMenu(false);
+                        setShowEntitiesMenu((v) => !v);
+                      }}
+                      onClose={() => setShowEntitiesMenu(false)}
+                      onJumpToErd={jumpToErdEntity}
+                    />
+                  </div>
                 </div>
 
-                {/* Right cluster: canvas history/layout + right-drawer panels */}
+                {/* Right cluster: canvas history/layout + right-drawer panels + narrow overflow */}
                 <div className="flex shrink-0 items-center gap-1">
-                  <div role="group" aria-label="History and layout" className="flex items-center gap-0.5">
+                  <div role="group" aria-label="History and layout" className="hidden items-center gap-0.5 @[540px]:flex">
                     <Tool onClick={undo} label="Undo (Ctrl+Z)" disabled={!history?.past.length}>
                       <Undo2 size={14} aria-hidden="true" />
                     </Tool>
@@ -864,16 +1075,18 @@ export const WorkflowWorkspace: React.FC = () => {
                       <LayoutGrid size={14} aria-hidden="true" />
                     </Tool>
                     <FitViewTool />
-                    <Tool
-                      onClick={() => setShowMinimap((m) => !m)}
-                      label={showMinimap ? 'Hide minimap' : 'Show minimap'}
-                      active={showMinimap}
-                    >
-                      <MapIcon size={14} aria-hidden="true" />
-                    </Tool>
+                    <div className="hidden @[640px]:block">
+                      <Tool
+                        onClick={() => setShowMinimap((m) => !m)}
+                        label={showMinimap ? 'Hide minimap' : 'Show minimap'}
+                        active={showMinimap}
+                      >
+                        <MapIcon size={14} aria-hidden="true" />
+                      </Tool>
+                    </div>
                   </div>
 
-                  <span role="separator" aria-orientation="vertical" className="mx-0.5 h-4 border-l border-border" />
+                  <span role="separator" aria-orientation="vertical" className="mx-0.5 hidden h-4 border-l border-border @[540px]:block" />
 
                   <div role="group" aria-label="Workflow panels" className="flex items-center gap-0.5">
                     <Tool
@@ -910,6 +1123,22 @@ export const WorkflowWorkspace: React.FC = () => {
                     >
                       <FileCode2 size={14} aria-hidden="true" />
                     </Tool>
+                    <ToolbarOverflowMenu
+                      open={showOverflowMenu}
+                      onToggle={() => {
+                        setShowIssues(false);
+                        setShowEntitiesMenu(false);
+                        setShowOverflowMenu((v) => !v);
+                      }}
+                      onClose={() => setShowOverflowMenu(false)}
+                      canUndo={Boolean(history?.past.length)}
+                      canRedo={Boolean(history?.future.length)}
+                      onUndo={undo}
+                      onRedo={redo}
+                      onTidy={tidy}
+                      enabled={wf.enabled}
+                      onToggleEnabled={() => setEnabled(wf.id, !wf.enabled)}
+                    />
                   </div>
                 </div>
               </div>

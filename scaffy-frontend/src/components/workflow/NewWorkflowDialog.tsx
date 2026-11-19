@@ -202,7 +202,7 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
       }}
       className="m-auto max-h-[90vh] w-[min(58rem,calc(100vw-2rem))] overflow-hidden rounded-xl border border-border bg-surface p-0 text-content shadow-2xl"
     >
-      <div className="flex max-h-[90vh] flex-col">
+      <div className="flex h-[min(820px,88vh)] max-h-[90vh] flex-col">
         <div className="flex shrink-0 items-center justify-between border-b border-border px-5 py-3.5">
           <div>
             <h2 id="new-wf-title" className="text-base font-semibold text-content">

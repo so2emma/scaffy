@@ -45,7 +45,12 @@ function ScaffyAppContent() {
   const basePackage = useDiagramStore((state) => state.basePackage);
   const targetFramework = useDiagramStore((state) => state.targetFramework);
 
-  const { user, isLoading: authLoading, currentProjectId, setCurrentProject, setIsCloudSaved, isAuthModalOpen: isAuthModalOpenStore, setIsAuthModalOpen: setIsAuthModalOpenStore } = useAuthStore();
+  const {
+    user,
+    isLoading: authLoading,
+    isAuthModalOpen: isAuthModalOpenStore,
+    setIsAuthModalOpen: setIsAuthModalOpenStore,
+  } = useAuthStore();
   const { showToast } = useToast();
 
   const validationErrors = useDiagramStore((state) => state.validationErrors);
@@ -89,20 +94,7 @@ function ScaffyAppContent() {
   const framework = AVAILABLE_FRAMEWORKS.find((fw) => fw.id === targetFramework);
   const frameworkColor = framework?.color ?? '#16a34a';
 
-  useEffect(() => {
-    const delayDebounceFn = setTimeout(() => {
-      if (nodes.length === 0) {
-        setValidationErrors([]);
-        return;
-      }
-      runValidation();
-    }, 400);
-
-    return () => clearTimeout(delayDebounceFn);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nodes, edges, projectName, basePackage, targetFramework]);
-
-  const runValidation = async (): Promise<boolean> => {
+  const runValidation = useCallback(async (): Promise<boolean> => {
     try {
       const schema = getDiagramSchema();
       const response = await fetch('http://localhost:8080/api/scaffold/validate', {
@@ -119,7 +111,19 @@ function ScaffyAppContent() {
       console.error('Validation service unreachable', e);
     }
     return false;
-  };
+  }, [getDiagramSchema, setValidationErrors]);
+
+  useEffect(() => {
+    const delayDebounceFn = setTimeout(() => {
+      if (nodes.length === 0) {
+        setValidationErrors([]);
+        return;
+      }
+      runValidation();
+    }, 400);
+
+    return () => clearTimeout(delayDebounceFn);
+  }, [nodes, edges, projectName, basePackage, targetFramework, runValidation, setValidationErrors]);
 
   const executeScaffoldDownload = useCallback(async () => {
     setIsGenerating(true);

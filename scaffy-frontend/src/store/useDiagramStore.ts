@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react';
 import { create } from 'zustand';
 import {
   Connection,
@@ -45,14 +46,14 @@ export interface Attribute {
   validation?: ValidationConfig;
 }
 
-export interface EntityData extends Record<string, any> {
+export interface EntityData extends Record<string, unknown> {
   name: string;
   tableName: string;
   softDelete?: boolean;
   attributes: Attribute[];
 }
 
-export interface RelationshipConfig extends Record<string, any> {
+export interface RelationshipConfig extends Record<string, unknown> {
   type: 'ONE_TO_ONE' | 'ONE_TO_MANY' | 'MANY_TO_ONE' | 'MANY_TO_MANY';
   fromField: string;
   toField: string;
@@ -62,8 +63,48 @@ export interface RelationshipConfig extends Record<string, any> {
   joinTable: string | null;
 }
 
+export interface DiagramSchemaExport {
+  projectName: string;
+  basePackage: string;
+  targetFramework: string;
+  enabledFeatures: Record<string, boolean>;
+  openApiSupport: boolean;
+  generateTestStubs: boolean;
+  flywayMigration: boolean;
+  entities: Array<{
+    name: string;
+    tableName: string | undefined;
+    softDelete: boolean;
+    attributes: Array<{
+      name: string;
+      type: string;
+      enumValues: string[] | undefined;
+      primaryKey: boolean;
+      nullable: boolean;
+      unique: boolean;
+      defaultValue: string | null;
+      validation: ValidationConfig | undefined;
+    }>;
+  }>;
+  relationships: Array<{
+    from: string;
+    to: string;
+    type: RelationshipConfig['type'];
+    fromField: string;
+    toField: string | null;
+    fromNullable: boolean;
+    toNullable: boolean;
+    cascade: string[];
+    joinTable: string | null;
+  }>;
+}
+
 export type EntityNode = Node<EntityData>;
 export type InspectorTab = 'entity' | 'relationship' | 'details';
+
+type UnknownRecord = Record<string, unknown>;
+const isRecord = (val: unknown): val is UnknownRecord =>
+  Boolean(val) && typeof val === 'object' && !Array.isArray(val);
 
 let attrIdCounter = 0;
 export const createAttrId = (): string => {
@@ -81,37 +122,45 @@ const resetEditCoalescing = () => {
   lastEditTimestamp = 0;
 };
 
-const normalizeAttribute = (attr: any): Attribute => ({
-  id: typeof attr?.id === 'string' && attr.id.trim() ? attr.id : createAttrId(),
-  name: typeof attr?.name === 'string' ? attr.name : '',
-  type: typeof attr?.type === 'string' && attr.type ? attr.type : 'String',
-  enumValues:
-    attr?.type === 'Enum' || Array.isArray(attr?.enumValues)
-      ? attr.enumValues || undefined
-      : undefined,
-  primaryKey: !!attr?.primaryKey,
-  nullable: attr?.nullable !== false,
-  unique: !!attr?.unique,
-  defaultValue: attr?.defaultValue ?? null,
-  validation: attr?.validation || undefined,
-});
+const normalizeAttribute = (raw: unknown): Attribute => {
+  const attr = isRecord(raw) ? raw : {};
+  const enumValues = Array.isArray(attr.enumValues)
+    ? attr.enumValues.filter((v): v is string => typeof v === 'string')
+    : undefined;
+  const validation = isRecord(attr.validation)
+    ? (attr.validation as unknown as ValidationConfig)
+    : undefined;
+
+  return {
+    id: typeof attr.id === 'string' && attr.id.trim() ? attr.id : createAttrId(),
+    name: typeof attr.name === 'string' ? attr.name : '',
+    type: typeof attr.type === 'string' && attr.type ? attr.type : 'String',
+    enumValues: attr.type === 'Enum' || enumValues ? enumValues : undefined,
+    primaryKey: !!attr.primaryKey,
+    nullable: attr.nullable !== false,
+    unique: !!attr.unique,
+    defaultValue: typeof attr.defaultValue === 'string' ? attr.defaultValue : null,
+    validation,
+  };
+};
 
 const buildGraphFromEntities = (
-  entities: any[],
-  relationships: any[],
+  entities: unknown[],
+  relationships: unknown[],
 ): {
   nodes: EntityNode[];
   edges: Edge[];
   needsAutoLayout: boolean;
 } => {
-  const nodes: EntityNode[] = entities.map((entity: any, index: number) => {
+  const nodes: EntityNode[] = entities.map((rawEntity, index) => {
+    const entity = isRecord(rawEntity) ? rawEntity : {};
     const x = 50 + (index % 3) * 440;
     const y = 50 + Math.floor(index / 3) * 380;
     const name =
-      typeof entity?.name === 'string' && entity.name.trim()
+      typeof entity.name === 'string' && entity.name.trim()
         ? entity.name
         : `Entity${index + 1}`;
-    const attributes = Array.isArray(entity?.attributes)
+    const attributes = Array.isArray(entity.attributes)
       ? entity.attributes.map(normalizeAttribute)
       : [];
 
@@ -121,8 +170,8 @@ const buildGraphFromEntities = (
       position: { x, y },
       data: {
         name,
-        tableName: typeof entity?.tableName === 'string' ? entity.tableName : '',
-        softDelete: !!entity?.softDelete,
+        tableName: typeof entity.tableName === 'string' ? entity.tableName : '',
+        softDelete: !!entity.softDelete,
         attributes,
       },
     };
@@ -130,12 +179,12 @@ const buildGraphFromEntities = (
 
   const nodeIdSet = new Set(nodes.map((n) => n.id));
   const edges: Edge[] = (Array.isArray(relationships) ? relationships : [])
-    .filter((rel: any) => typeof rel?.from === 'string' && typeof rel?.to === 'string')
-    .map((rel: any, index: number) => ({
+    .filter((rel): rel is UnknownRecord => isRecord(rel) && typeof rel.from === 'string' && typeof rel.to === 'string')
+    .map((rel, index) => ({
       rel,
       index,
-      sourceId: `entity_${rel.from.toLowerCase()}`,
-      targetId: `entity_${rel.to.toLowerCase()}`,
+      sourceId: `entity_${String(rel.from).toLowerCase()}`,
+      targetId: `entity_${String(rel.to).toLowerCase()}`,
     }))
     .filter(({ sourceId, targetId }) => nodeIdSet.has(sourceId) && nodeIdSet.has(targetId))
     .map(({ rel, index, sourceId, targetId }) => ({
@@ -145,13 +194,15 @@ const buildGraphFromEntities = (
       type: 'relationship',
       animated: false,
       data: {
-        type: rel.type || 'MANY_TO_ONE',
-        fromField: rel.fromField || '',
-        toField: rel.toField || '',
+        type: (typeof rel.type === 'string' ? rel.type : 'MANY_TO_ONE') as RelationshipConfig['type'],
+        fromField: typeof rel.fromField === 'string' ? rel.fromField : '',
+        toField: typeof rel.toField === 'string' ? rel.toField : '',
         fromNullable: rel.fromNullable !== false,
         toNullable: rel.toNullable !== false,
-        cascade: Array.isArray(rel.cascade) ? rel.cascade : ['PERSIST', 'MERGE'],
-        joinTable: rel.joinTable || null,
+        cascade: Array.isArray(rel.cascade)
+          ? rel.cascade.filter((c): c is string => typeof c === 'string')
+          : ['PERSIST', 'MERGE'],
+        joinTable: typeof rel.joinTable === 'string' ? rel.joinTable : null,
       },
       style: { strokeWidth: 2 },
     }));
@@ -160,29 +211,32 @@ const buildGraphFromEntities = (
 };
 
 const buildGraphFromNodes = (
-  rawNodes: any[],
-  rawEdges: any[],
+  rawNodes: unknown[],
+  rawEdges: unknown[],
 ): {
   nodes: EntityNode[];
   edges: Edge[];
   needsAutoLayout: boolean;
 } => {
   let missingPosition = false;
-  const nodes: EntityNode[] = rawNodes.map((node: any, index: number) => {
+  const nodes: EntityNode[] = rawNodes.map((rawNode, index) => {
+    const node = isRecord(rawNode) ? rawNode : {};
+    const pos = isRecord(node.position) ? node.position : null;
     const fallbackX = 50 + (index % 3) * 440;
     const fallbackY = 50 + Math.floor(index / 3) * 380;
     const hasValidPos =
-      typeof node?.position?.x === 'number' &&
-      Number.isFinite(node.position.x) &&
-      typeof node?.position?.y === 'number' &&
-      Number.isFinite(node.position.y);
+      pos !== null &&
+      typeof pos.x === 'number' &&
+      Number.isFinite(pos.x) &&
+      typeof pos.y === 'number' &&
+      Number.isFinite(pos.y);
     if (!hasValidPos) missingPosition = true;
 
-    const data = node?.data && typeof node.data === 'object' ? node.data : node ?? {};
+    const data = isRecord(node.data) ? node.data : node;
     const name =
       typeof data.name === 'string' && data.name.trim() ? data.name : `Entity${index + 1}`;
     const id =
-      typeof node?.id === 'string' && node.id.trim()
+      typeof node.id === 'string' && node.id.trim()
         ? node.id
         : `entity_${name.toLowerCase()}_${index}`;
     const attributes = Array.isArray(data.attributes)
@@ -193,8 +247,8 @@ const buildGraphFromNodes = (
       id,
       type: 'entityNode',
       position: {
-        x: hasValidPos ? node.position.x : fallbackX,
-        y: hasValidPos ? node.position.y : fallbackY,
+        x: hasValidPos && pos ? (pos.x as number) : fallbackX,
+        y: hasValidPos && pos ? (pos.y as number) : fallbackY,
       },
       data: {
         name,
@@ -208,37 +262,46 @@ const buildGraphFromNodes = (
   const nodeIdSet = new Set(nodes.map((n) => n.id));
   const rawBuiltEdges: Edge[] = (Array.isArray(rawEdges) ? rawEdges : [])
     .filter(
-      (edge: any) =>
-        edge &&
+      (edge): edge is UnknownRecord =>
+        isRecord(edge) &&
         typeof edge.source === 'string' &&
         typeof edge.target === 'string' &&
         nodeIdSet.has(edge.source) &&
         nodeIdSet.has(edge.target),
     )
-    .map((edge: any, index: number) => {
-      const normalizedSourceHandle = normalizeHandleId(edge.sourceHandle);
-      const normalizedTargetHandle = normalizeHandleId(edge.targetHandle);
+    .map((edge, index) => {
+      const normalizedSourceHandle = normalizeHandleId(
+        typeof edge.sourceHandle === 'string' ? edge.sourceHandle : undefined,
+      );
+      const normalizedTargetHandle = normalizeHandleId(
+        typeof edge.targetHandle === 'string' ? edge.targetHandle : undefined,
+      );
+      const edgeData = isRecord(edge.data) ? edge.data : {};
       return {
         id:
           typeof edge.id === 'string' && edge.id.trim()
             ? edge.id
             : `edge_imported_${index}_${Date.now()}`,
-        source: edge.source,
-        target: edge.target,
+        source: edge.source as string,
+        target: edge.target as string,
         ...(normalizedSourceHandle ? { sourceHandle: normalizedSourceHandle } : {}),
         ...(normalizedTargetHandle ? { targetHandle: normalizedTargetHandle } : {}),
         type: edge.type === 'smoothstep' ? 'smoothstep' : 'relationship',
         animated: false,
         data: {
-          type: edge.data?.type || 'ONE_TO_MANY',
-          fromField: edge.data?.fromField ?? '',
-          toField: edge.data?.toField ?? '',
-          fromNullable: edge.data?.fromNullable !== false,
-          toNullable: edge.data?.toNullable !== false,
-          cascade: Array.isArray(edge.data?.cascade) ? edge.data.cascade : ['PERSIST', 'MERGE'],
-          joinTable: edge.data?.joinTable ?? null,
+          type: (typeof edgeData.type === 'string'
+            ? edgeData.type
+            : 'ONE_TO_MANY') as RelationshipConfig['type'],
+          fromField: typeof edgeData.fromField === 'string' ? edgeData.fromField : '',
+          toField: typeof edgeData.toField === 'string' ? edgeData.toField : '',
+          fromNullable: edgeData.fromNullable !== false,
+          toNullable: edgeData.toNullable !== false,
+          cascade: Array.isArray(edgeData.cascade)
+            ? edgeData.cascade.filter((c): c is string => typeof c === 'string')
+            : ['PERSIST', 'MERGE'],
+          joinTable: typeof edgeData.joinTable === 'string' ? edgeData.joinTable : null,
         },
-        style: edge.style && typeof edge.style === 'object' ? edge.style : { strokeWidth: 2 },
+        style: isRecord(edge.style) ? (edge.style as CSSProperties) : { strokeWidth: 2 },
       };
     });
 
@@ -337,7 +400,7 @@ interface DiagramState {
   updateRelationship: (edgeId: string, config: Partial<RelationshipConfig>) => void;
   removeRelationship: (edgeId: string) => void;
 
-  getDiagramSchema: () => any;
+  getDiagramSchema: () => DiagramSchemaExport;
   toggleTheme: () => void;
 
   // History & Layout Actions
@@ -350,7 +413,7 @@ interface DiagramState {
     ignoreMeasured?: boolean;
     skipSnapshot?: boolean;
   }) => void;
-  importDiagram: (schema: any) => void;
+  importDiagram: (schema: unknown) => void;
 }
 
 export const useDiagramStore = create<DiagramState>((set, get) => {
@@ -524,11 +587,12 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
       }
     },
 
-    importDiagram: (schema) => {
+    importDiagram: (rawSchema) => {
       resetEditCoalescing();
-      if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
+      if (!isRecord(rawSchema)) {
         throw new Error('Invalid diagram file format.');
       }
+      const schema = rawSchema;
 
       const hasNodes = Array.isArray(schema.nodes);
       const hasEntities = Array.isArray(schema.entities);
@@ -536,18 +600,32 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
         throw new Error('Invalid diagram file: expected an "entities" or "nodes" array.');
       }
 
-      const { nodes, edges, needsAutoLayout } =
-        hasNodes && (schema.nodes.length > 0 || !hasEntities)
-          ? buildGraphFromNodes(schema.nodes, schema.edges)
-          : buildGraphFromEntities(schema.entities, schema.relationships);
+      const rawNodes = hasNodes ? (schema.nodes as unknown[]) : [];
+      const rawEdges = Array.isArray(schema.edges) ? (schema.edges as unknown[]) : [];
+      const rawEntities = hasEntities ? (schema.entities as unknown[]) : [];
+      const rawRels = Array.isArray(schema.relationships)
+        ? (schema.relationships as unknown[])
+        : [];
 
-      const framework = schema.targetFramework || 'SPRING_BOOT';
+      const { nodes, edges, needsAutoLayout } =
+        hasNodes && (rawNodes.length > 0 || !hasEntities)
+          ? buildGraphFromNodes(rawNodes, rawEdges)
+          : buildGraphFromEntities(rawEntities, rawRels);
+
+      const framework =
+        typeof schema.targetFramework === 'string' && schema.targetFramework
+          ? schema.targetFramework
+          : 'SPRING_BOOT';
 
       let enabledFeatures: Record<string, boolean>;
-      if (schema.enabledFeatures && typeof schema.enabledFeatures === 'object') {
+      if (isRecord(schema.enabledFeatures)) {
+        const importedFeatures: Record<string, boolean> = {};
+        for (const [k, v] of Object.entries(schema.enabledFeatures)) {
+          importedFeatures[k] = Boolean(v);
+        }
         enabledFeatures = {
           ...getDefaultFeaturesForFramework(framework),
-          ...schema.enabledFeatures,
+          ...importedFeatures,
         };
       } else {
         enabledFeatures = getDefaultFeaturesForFramework(framework);
@@ -560,8 +638,14 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
       }
 
       set((state) => ({
-        projectName: schema.projectName || 'MyProject',
-        basePackage: schema.basePackage || 'com.example.project',
+        projectName:
+          typeof schema.projectName === 'string' && schema.projectName
+            ? schema.projectName
+            : 'MyProject',
+        basePackage:
+          typeof schema.basePackage === 'string' && schema.basePackage
+            ? schema.basePackage
+            : 'com.example.project',
         targetFramework: framework,
         enabledFeatures,
         nodes,
@@ -833,7 +917,10 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
 
     onNodesChange: (changes) =>
       set((state) => {
-        const nextNodes = applyNodeChanges(changes as any, state.nodes) as EntityNode[];
+        const nextNodes = applyNodeChanges(
+          changes as NodeChange<EntityNode>[],
+          state.nodes,
+        );
         const selectChanges = changes.filter((c) => c.type === 'select');
         if (selectChanges.length === 0) {
           return { nodes: nextNodes };

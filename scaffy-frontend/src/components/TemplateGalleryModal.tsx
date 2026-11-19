@@ -131,7 +131,6 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({ isOp
     try {
       const diagram = await fetchTemplateDiagram(templateId);
       importDiagram(diagram);
-      autoLayout();
       showToast(`Template loaded: ${templateName}`, 'success');
       onClose();
     } catch (error) {
@@ -218,14 +217,16 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({ isOp
               Built-in Templates
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('community')}
-              className={`flex-1 rounded-lg py-2 text-xs font-semibold transition-all duration-200 ${
+              className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-all duration-200 ${
                 activeTab === 'community'
                   ? 'bg-surface text-content shadow-sm'
                   : 'text-muted hover:text-content'
               }`}
             >
-              🌍 Community Templates
+              <Globe size={13} aria-hidden="true" />
+              <span>Community Templates</span>
             </button>
           </div>
 

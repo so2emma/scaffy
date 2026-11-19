@@ -303,14 +303,16 @@ export const UserTemplatesPanel: React.FC<UserTemplatesPanelProps> = ({ isOpen, 
             My Templates
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('community')}
-            className={`flex-1 rounded-lg py-2 text-sm font-semibold shadow-sm transition-all duration-200 ${
+            className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 text-sm font-semibold shadow-sm transition-all duration-200 ${
               activeTab === 'community'
-                ? 'bg-accent text-white scale-105'
+                ? 'bg-accent text-white'
                 : 'text-muted hover:bg-surface-3 hover:text-content'
             }`}
           >
-            🌍 Community
+            <Globe size={14} aria-hidden="true" />
+            <span>Community</span>
           </button>
         </div>
 

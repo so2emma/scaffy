@@ -486,14 +486,27 @@ export const ProjectsPanel: React.FC<ProjectsPanelProps> = ({ isOpen, onClose })
           {(['all', 'favorites', 'recent'] as const).map((tab) => (
             <button
               key={tab}
+              type="button"
               onClick={() => setActiveTab(tab)}
-              className={`flex-1 rounded-lg py-2 text-sm font-semibold capitalize shadow-sm transition-all duration-200 ${
+              className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 text-sm font-semibold capitalize shadow-sm transition-all duration-200 ${
                 activeTab === tab
-                  ? 'bg-accent text-white scale-105'
+                  ? 'bg-accent text-white'
                   : 'text-muted hover:bg-surface-3 hover:text-content'
               }`}
             >
-              {tab === 'favorites' ? '⭐ Favorites' : tab === 'recent' ? '🕐 Recent' : 'All'}
+              {tab === 'favorites' ? (
+                <>
+                  <Star size={14} aria-hidden="true" />
+                  <span>Favorites</span>
+                </>
+              ) : tab === 'recent' ? (
+                <>
+                  <Clock size={14} aria-hidden="true" />
+                  <span>Recent</span>
+                </>
+              ) : (
+                <span>All</span>
+              )}
             </button>
           ))}
         </div>

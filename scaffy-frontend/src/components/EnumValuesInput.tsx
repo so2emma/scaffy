@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Plus, X } from 'lucide-react';
 
 interface EnumValuesInputProps {
@@ -44,11 +44,12 @@ export const EnumValuesInput: React.FC<EnumValuesInputProps> = ({
   const [draft, setDraft] = useState(normalizedJoined);
   const [isFocused, setIsFocused] = useState(false);
 
-  useEffect(() => {
-    if (!isFocused) {
-      setDraft(normalizedJoined);
-    }
-  }, [normalizedJoined, isFocused]);
+  const displayedValue = isFocused ? draft : normalizedJoined;
+
+  const handleFocus = () => {
+    setDraft(normalizedJoined);
+    setIsFocused(true);
+  };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const raw = e.target.value;
@@ -72,7 +73,8 @@ export const EnumValuesInput: React.FC<EnumValuesInputProps> = ({
   };
 
   const handleQuickAdd = () => {
-    const parsed = parseEnumString(draft);
+    const sourceText = isFocused ? draft : normalizedJoined;
+    const parsed = parseEnumString(sourceText);
     if (parsed.length > 0) {
       onChange(parsed);
       setDraft(parsed.join(', '));
@@ -111,8 +113,8 @@ export const EnumValuesInput: React.FC<EnumValuesInputProps> = ({
           autoCapitalize="none"
           spellCheck={false}
           className={`nodrag nopan input !py-1.5 !text-xs font-mono ${className}`}
-          value={draft}
-          onFocus={() => setIsFocused(true)}
+          value={displayedValue}
+          onFocus={handleFocus}
           onChange={handleChange}
           onBlur={handleBlur}
           onKeyDown={(e) => {

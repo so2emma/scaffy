@@ -30,7 +30,8 @@ export const ERDDetailsPanel: React.FC = () => {
   const relationshipsByType = useMemo(() => {
     return edges.reduce(
       (acc, edge) => {
-        const type = ((edge.data as any)?.type || 'ONE_TO_MANY') as RelationshipType;
+        const edgeData = edge.data as Record<string, unknown> | undefined;
+        const type = ((edgeData?.type as RelationshipType) || 'ONE_TO_MANY') as RelationshipType;
         acc[type] = (acc[type] || 0) + 1;
         return acc;
       },

@@ -314,6 +314,20 @@ body {
 }
 
 /* ------------------------------------------------------------------ */
+/* Native <dialog> modal scroll containment & backdrop                 */
+/* ------------------------------------------------------------------ */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgb(0 0 0 / 0.5);
+  backdrop-filter: blur(4px);
+}
+
+/* ------------------------------------------------------------------ */
 /* Viewport-aware anchored popovers (CSS Anchor Positioning + fallback)*/
 /* ------------------------------------------------------------------ */
 @supports (position-area: block-end) {

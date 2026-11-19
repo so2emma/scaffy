@@ -49,7 +49,12 @@ import {
   type Issue,
   type WorkflowEntityUsage,
 } from '../../workflow/graph';
-import useWorkflowStore, { canConnect, useActiveWorkflow, type AddStepTarget } from '../../store/useWorkflowStore';
+import useWorkflowStore, {
+  canConnect,
+  collectStateMachines,
+  useActiveWorkflow,
+  type AddStepTarget,
+} from '../../store/useWorkflowStore';
 import { useDiagramStore } from '../../store/useDiagramStore';
 import { AVAILABLE_FRAMEWORKS } from '../FrameworkSelectorModal';
 import { useToast } from '../../hooks/useToast';
@@ -61,6 +66,7 @@ import { StepPicker } from './StepPicker';
 import { NewWorkflowDialog } from './NewWorkflowDialog';
 import { StateMachinePanel } from './StateMachinePanel';
 import { BackgroundJobPanel } from './BackgroundJobPanel';
+import { IssueQuickFixBar } from './IssueQuickFixBar';
 import { ICONS, useErdEntities, useWorkflowUi } from './shared';
 
 const nodeTypes = { wf: WorkflowNodeCard };
@@ -153,6 +159,7 @@ const LeftRail: React.FC<{
   const setPanel = useWorkflowUi((s) => s.setPanel);
   const wf = useActiveWorkflow();
   const [filter, setFilter] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const steps = NODE_DEFS.filter((d) => !isTrigger(d.kind));
 
   const visibleWorkflows = useMemo(() => {
@@ -269,25 +276,54 @@ const LeftRail: React.FC<{
                 </div>
                 <div className="truncate pl-3 text-[0.7rem] text-muted">{t ? getNodeDef(t.data.kind).summary(t.data.config) : 'No trigger'}</div>
               </button>
-              <div className="absolute right-1 top-1.5 hidden gap-0.5 group-focus-within:flex group-hover:flex">
-                <button
-                  type="button"
-                  onClick={() => duplicate(w.id)}
-                  className="rounded p-1 text-subtle hover:bg-surface-3 hover:text-content"
-                  title="Duplicate"
-                  aria-label={`Duplicate ${w.name}`}
-                >
-                  <Copy size={12} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => window.confirm(`Delete workflow "${w.name}"? This cannot be undone.`) && remove(w.id)}
-                  className="rounded p-1 text-subtle hover:bg-danger/10 hover:text-danger"
-                  title="Delete"
-                  aria-label={`Delete ${w.name}`}
-                >
-                  <Trash2 size={12} aria-hidden="true" />
-                </button>
+              <div
+                className={`absolute right-1 top-1.5 gap-0.5 ${
+                  confirmDeleteId === w.id ? 'flex' : 'hidden group-focus-within:flex group-hover:flex'
+                }`}
+              >
+                {confirmDeleteId === w.id ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        remove(w.id);
+                        setConfirmDeleteId(null);
+                      }}
+                      className="rounded bg-danger px-1.5 py-0.5 text-[0.65rem] font-semibold text-white hover:bg-danger-hover"
+                      aria-label={`Confirm delete ${w.name}`}
+                    >
+                      Delete
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="rounded border border-border bg-surface px-1.5 py-0.5 text-[0.65rem] text-muted hover:text-content"
+                    >
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => duplicate(w.id)}
+                      className="rounded p-1 text-subtle hover:bg-surface-3 hover:text-content"
+                      title="Duplicate"
+                      aria-label={`Duplicate ${w.name}`}
+                    >
+                      <Copy size={12} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(w.id)}
+                      className="rounded p-1 text-subtle hover:bg-danger/10 hover:text-danger"
+                      title="Delete"
+                      aria-label={`Delete ${w.name}`}
+                    >
+                      <Trash2 size={12} aria-hidden="true" />
+                    </button>
+                  </>
+                )}
               </div>
             </li>
           );
@@ -544,6 +580,7 @@ const EntityUsageMenu: React.FC<{
 
 export const WorkflowWorkspace: React.FC = () => {
   const workflows = useWorkflowStore((s) => s.workflows);
+  const projectStateMachines = useWorkflowStore((s) => s.stateMachines);
   const wf = useActiveWorkflow();
   const setActive = useWorkflowStore((s) => s.setActive);
   const rename = useWorkflowStore((s) => s.renameWorkflow);
@@ -590,14 +627,24 @@ export const WorkflowWorkspace: React.FC = () => {
     return () => window.removeEventListener('pointerdown', onPointerDown, true);
   }, [showIssues, showEntitiesMenu]);
 
-  const issueMap = useMemo(() => validateProject(workflows, entities), [workflows, entities]);
+  const allStateMachines = useMemo(
+    () => collectStateMachines(workflows, projectStateMachines),
+    [workflows, projectStateMachines],
+  );
+  const issueMap = useMemo(
+    () => validateProject(workflows, entities, allStateMachines),
+    [workflows, entities, allStateMachines],
+  );
   const issues = useMemo(() => (wf ? issueMap.get(wf.id) || [] : []), [issueMap, wf]);
   const byNode = useMemo(() => {
     const m = new Map<string, Issue[]>();
     issues.forEach((i) => i.nodeId && m.set(i.nodeId, [...(m.get(i.nodeId) || []), i]));
     return m;
   }, [issues]);
-  const entityUsage = useMemo(() => (wf ? analyzeWorkflowEntities(wf, entities) : []), [wf, entities]);
+  const entityUsage = useMemo(
+    () => (wf ? analyzeWorkflowEntities(wf, entities, allStateMachines) : []),
+    [wf, entities, allStateMachines],
+  );
   const errors = issues.filter((i) => i.level === 'error').length;
   const selected = wf?.nodes.find((n) => n.selected);
   const panelOpen = panel === 'step' ? !!selected : !!panel && !!wf;
@@ -767,17 +814,24 @@ export const WorkflowWorkspace: React.FC = () => {
                         {issues.map((i, k) => {
                           const n = wf.nodes.find((x) => x.id === i.nodeId);
                           return (
-                            <li key={k}>
+                            <li key={k} className="rounded-md px-2 py-1.5 hover:bg-surface-hover">
                               <button
                                 type="button"
                                 onClick={() => (i.nodeId ? focusNode(i.nodeId) : setShowIssues(false))}
-                                className="w-full rounded-md px-2 py-1.5 text-left hover:bg-surface-hover"
+                                className="w-full text-left"
                               >
                                 <div className={`text-xs ${i.level === 'error' ? 'text-danger' : 'text-warning'}`}>
                                   {i.message}
                                 </div>
                                 {n && <div className="text-[0.7rem] text-muted">{n.data.title}</div>}
                               </button>
+                              {i.fix && (
+                                <IssueQuickFixBar
+                                  issue={i}
+                                  workflowId={wf.id}
+                                  entities={entities}
+                                />
+                              )}
                             </li>
                           );
                         })}
@@ -827,7 +881,7 @@ export const WorkflowWorkspace: React.FC = () => {
                       label="State machines"
                       text="States"
                       active={panel === 'stateMachines'}
-                      badge={wf.stateMachines?.length ? wf.stateMachines.length : undefined}
+                      badge={allStateMachines.length ? allStateMachines.length : undefined}
                     >
                       <GitCommit size={14} aria-hidden="true" />
                     </Tool>

@@ -13,7 +13,8 @@ import {
   type FieldDef,
 } from '../../workflow/nodeDefs';
 import {
-  analyzeWorkflowEntities,
+  analyzeStepEntities,
+  assignableRelations,
   scopeFor,
   type ErdAttribute,
   type ErdEntity,
@@ -21,9 +22,10 @@ import {
   type ScopeVar,
 } from '../../workflow/graph';
 import { generateStepSnippet } from '../../workflow/codegen/springBoot';
-import useWorkflowStore, { useActiveWorkflow } from '../../store/useWorkflowStore';
+import useWorkflowStore, { collectStateMachines, useActiveWorkflow } from '../../store/useWorkflowStore';
 import { useDiagramStore } from '../../store/useDiagramStore';
 import { CodeHighlight } from './CodeHighlight';
+import { IssueQuickFixBar } from './IssueQuickFixBar';
 import { ICONS, useWorkflowUi } from './shared';
 
 // ───────────────────────── Variable-aware input ─────────────────────────
@@ -54,9 +56,10 @@ function shapeBadge(v: ScopeVar): string {
 
 function varOptions(scope: ScopeVar[], entities: ErdEntity[]): VarOption[] {
   const out: VarOption[] = [];
+  const entityMap = new Map(entities.map((e) => [e.name, e]));
   for (const v of scope) {
     out.push({ path: v.name, label: v.name, hint: v.description, typeBadge: shapeBadge(v) });
-    const ent = v.entity && entities.find((e) => e.name === v.entity);
+    const ent = v.entity ? entityMap.get(v.entity) : undefined;
     if (ent && v.shape === 'record') {
       ent.attributes.forEach((a) =>
         out.push({
@@ -66,6 +69,39 @@ function varOptions(scope: ScopeVar[], entities: ErdEntity[]): VarOption[] {
           typeBadge: a.type,
         }),
       );
+      // Expose related entities (`{{order.customer.email}}`, `{{order.items}}`)
+      for (const rel of ent.relations ?? []) {
+        if (rel.isCollection) {
+          out.push({
+            path: `${v.name}.${rel.fieldName}`,
+            label: `${v.name}.${rel.fieldName}`,
+            hint: `Related ${rel.targetEntity} list`,
+            typeBadge: `List<${rel.targetEntity}>`,
+          });
+          out.push({
+            path: `${v.name}.${rel.fieldName}.size`,
+            label: `${v.name}.${rel.fieldName}.size`,
+            hint: `Count of ${rel.fieldName}`,
+            typeBadge: 'Integer',
+          });
+        } else {
+          out.push({
+            path: `${v.name}.${rel.fieldName}`,
+            label: `${v.name}.${rel.fieldName}`,
+            hint: `Related ${rel.targetEntity}`,
+            typeBadge: rel.targetEntity,
+          });
+          const targetEnt = entityMap.get(rel.targetEntity);
+          targetEnt?.attributes.forEach((a) =>
+            out.push({
+              path: `${v.name}.${rel.fieldName}.${a.name}`,
+              label: `${v.name}.${rel.fieldName}.${a.name}`,
+              hint: a.type === 'Enum' && a.enumValues?.length ? a.enumValues.join(' | ') : `${targetEnt.name}.${a.name}`,
+              typeBadge: a.type,
+            }),
+          );
+        }
+      }
     }
     if (v.shape === 'list') {
       out.push({ path: `${v.name}.size`, label: `${v.name}.size`, hint: 'Number of items', typeBadge: 'Integer' });
@@ -78,7 +114,7 @@ function varOptions(scope: ScopeVar[], entities: ErdEntity[]): VarOption[] {
   return out;
 }
 
-/** Resolve a template expression like `{{record.status}}` back to its ERD attribute (for enum/boolean quick-pick). */
+/** Resolve a template expression like `{{record.status}}` or `{{order.customer.tier}}` back to its ERD attribute. */
 function resolveTemplateAttr(
   expr: string | undefined,
   scope: ScopeVar[],
@@ -86,13 +122,17 @@ function resolveTemplateAttr(
 ): ErdAttribute | undefined {
   if (!expr) return undefined;
   const cleaned = stripBraces(expr).trim();
-  const parts = cleaned.split('.');
-  if (parts.length !== 2) return undefined;
-  const [varName, fieldName] = parts;
-  const sv = scope.find((v) => v.name === varName);
+  const parts = cleaned.split('.').filter(Boolean);
+  if (parts.length < 2) return undefined;
+  const sv = scope.find((v) => v.name === parts[0]);
   if (!sv?.entity) return undefined;
-  const ent = entities.find((e) => e.name === sv.entity);
-  return ent?.attributes.find((a) => a.name === fieldName);
+  const entityMap = new Map(entities.map((e) => [e.name, e]));
+  let curEnt = entityMap.get(sv.entity);
+  for (let i = 1; i < parts.length - 1; i++) {
+    const rel = curEnt?.relations?.find((r) => r.fieldName === parts[i] && !r.isCollection);
+    curEnt = rel ? entityMap.get(rel.targetEntity) : undefined;
+  }
+  return curEnt?.attributes.find((a) => a.name === parts[parts.length - 1]);
 }
 
 const VarMenu: React.FC<{ anchor: DOMRect; options: VarOption[]; onPick: (p: string) => void; onClose: () => void }> = ({
@@ -236,6 +276,7 @@ const AddRow: React.FC<{ onClick: () => void; children: React.ReactNode }> = ({ 
 
 interface EditorProps {
   field: FieldDef;
+  nodeKind: WFNode['data']['kind'];
   config: NodeConfig;
   set: (patch: Partial<NodeConfig>) => void;
   entities: ErdEntity[];
@@ -244,11 +285,12 @@ interface EditorProps {
   stateMachines?: import('../../workflow/model').StateMachine[];
 }
 
-function FieldEditor({ field, config, set, entities, scope, vars, stateMachines = [] }: EditorProps) {
+function FieldEditor({ field, nodeKind, config, set, entities, scope, vars, stateMachines = [] }: EditorProps) {
   const v = config[field.key];
   const entityName = (field.entityKey ? config[field.entityKey] : config.entity) as string | undefined;
   const entity = entities.find((e) => e.name === entityName);
   const attrs = entity?.attributes ?? [];
+  const rels = assignableRelations(entity);
   const id = `f-${String(field.key)}`;
 
   switch (field.type) {
@@ -440,45 +482,138 @@ function FieldEditor({ field, config, set, entities, scope, vars, stateMachines 
         set({ [key]: list.map((f, j) => (j === i ? { ...f, ...p } : f)) });
       const byEntity = !!field.entityKey;
       const used = new Set(list.map((l) => l.name));
+      const isCreate = nodeKind === 'data.create';
+      const missingRequired =
+        byEntity && isCreate && entity
+          ? attrs.filter(
+              (a) =>
+                !a.primaryKey &&
+                (a.nullable === false || a.validation?.required) &&
+                !a.defaultValue &&
+                !used.has(a.name),
+            )
+          : [];
       return (
         <div className="space-y-2">
-          {list.map((f, i) => (
-            <div key={i} className="space-y-1.5 rounded-md border border-border bg-surface-2/50 p-2">
-              <div className="flex gap-1.5">
-                {byEntity ? (
-                  <select
-                    aria-label="Field"
-                    className="select !py-1.5 !text-xs"
-                    value={f.name}
-                    onChange={(e) => upd(i, { name: e.target.value })}
-                  >
-                    <option value="">Field…</option>
-                    {attrs.map((a) => (
-                      <option key={a.name} value={a.name} disabled={used.has(a.name) && a.name !== f.name}>
-                        {a.name} · {a.type}
-                        {a.primaryKey ? ' (PK)' : ''}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    aria-label="Variable name"
-                    className="input !py-1.5 font-mono !text-xs"
-                    value={f.name}
-                    placeholder="name"
-                    onChange={(e) => upd(i, { name: e.target.value })}
-                  />
-                )}
-                <RowButton label="Remove" onClick={() => set({ [key]: list.filter((_, j) => j !== i) })} />
-              </div>
-              <EnumAwareValue
-                attr={byEntity ? attrs.find((a) => a.name === f.name) : undefined}
-                value={f.value}
-                onChange={(x) => upd(i, { value: x })}
-                vars={vars}
-              />
+          {missingRequired.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-md border border-warning/35 bg-warning/8 px-2.5 py-1.5 text-[0.68rem]">
+              <span className="text-muted">
+                Missing required: <strong className="text-content">{missingRequired.map((a) => a.name).join(', ')}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  set({
+                    [key]: [
+                      ...list,
+                      ...missingRequired.map((a) => ({
+                        name: a.name,
+                        value:
+                          a.type === 'Enum' && a.enumValues?.length
+                            ? a.enumValues[0]
+                            : a.type === 'LocalDateTime'
+                              ? '{{now}}'
+                              : a.type === 'LocalDate'
+                                ? '{{today}}'
+                                : '',
+                      })),
+                    ],
+                  })
+                }
+                className="shrink-0 font-medium text-accent hover:underline"
+              >
+                + Add required ({missingRequired.length})
+              </button>
             </div>
-          ))}
+          )}
+          {list.map((f, i) => {
+            const matchedAttr = byEntity ? attrs.find((a) => a.name === f.name) : undefined;
+            const matchedRel = byEntity ? rels.find((r) => r.fieldName === f.name) : undefined;
+            const isRequired = matchedAttr && !matchedAttr.primaryKey && (matchedAttr.nullable === false || matchedAttr.validation?.required);
+            return (
+              <div key={i} className="space-y-1.5 rounded-md border border-border bg-surface-2/50 p-2">
+                <div className="flex gap-1.5">
+                  {byEntity ? (
+                    <select
+                      aria-label="Field"
+                      className="select !py-1.5 !text-xs"
+                      value={f.name}
+                      onChange={(e) => upd(i, { name: e.target.value })}
+                    >
+                      <option value="">Field…</option>
+                      {f.name && !matchedAttr && !matchedRel && (
+                        <option value={f.name}>{f.name} (missing)</option>
+                      )}
+                      <optgroup label="Attributes">
+                        {attrs.map((a) => (
+                          <option key={a.name} value={a.name} disabled={used.has(a.name) && a.name !== f.name}>
+                            {a.name} · {a.type}
+                            {a.primaryKey ? ' (PK)' : a.nullable === false || a.validation?.required ? ' *' : ''}
+                          </option>
+                        ))}
+                      </optgroup>
+                      {rels.length > 0 && (
+                        <optgroup label="Relationships">
+                          {rels.map((r) => (
+                            <option
+                              key={`rel:${r.fieldName}`}
+                              value={r.fieldName}
+                              disabled={used.has(r.fieldName) && r.fieldName !== f.name}
+                            >
+                              {r.fieldName} → {r.targetEntity} ({r.type === 'MANY_TO_ONE' ? 'N:1' : '1:1'})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+                  ) : (
+                    <input
+                      aria-label="Variable name"
+                      className="input !py-1.5 font-mono !text-xs"
+                      value={f.name}
+                      placeholder="name"
+                      onChange={(e) => upd(i, { name: e.target.value })}
+                    />
+                  )}
+                  <RowButton label="Remove" onClick={() => set({ [key]: list.filter((_, j) => j !== i) })} />
+                </div>
+
+                {byEntity && (matchedAttr || matchedRel) && (
+                  <div className="flex flex-wrap items-center gap-1 text-[0.6rem]">
+                    {matchedAttr?.primaryKey && (
+                      <span className="rounded bg-accent/15 px-1.5 py-0.5 font-semibold text-accent">PK</span>
+                    )}
+                    {isRequired && (
+                      <span className="rounded bg-danger/12 px-1.5 py-0.5 font-semibold text-danger">Required</span>
+                    )}
+                    {matchedAttr && !matchedAttr.primaryKey && !isRequired && (
+                      <span className="rounded bg-surface-3 px-1.5 py-0.5 text-subtle">Nullable</span>
+                    )}
+                    {matchedAttr?.unique && !matchedAttr.primaryKey && (
+                      <span className="rounded bg-surface-3 px-1.5 py-0.5 text-muted">Unique</span>
+                    )}
+                    {matchedRel && (
+                      <span className="rounded bg-indigo-500/12 px-1.5 py-0.5 font-medium text-indigo-500">
+                        Relation → {matchedRel.targetEntity}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                <EnumAwareValue
+                  attr={matchedAttr}
+                  value={f.value}
+                  onChange={(x) => upd(i, { value: x })}
+                  vars={vars}
+                  placeholder={
+                    matchedRel
+                      ? `{{${matchedRel.targetEntity.charAt(0).toLowerCase() + matchedRel.targetEntity.slice(1)}}}`
+                      : undefined
+                  }
+                />
+              </div>
+            );
+          })}
           {byEntity && !entity ? (
             <p className="text-xs text-muted">Select an entity first.</p>
           ) : (
@@ -642,6 +777,8 @@ export const StepInspector: React.FC<{ node: WFNode; issues: Issue[]; entities: 
   onClose,
 }) => {
   const wf = useActiveWorkflow();
+  const workflows = useWorkflowStore((s) => s.workflows);
+  const projectStateMachines = useWorkflowStore((s) => s.stateMachines);
   const updateConfig = useWorkflowStore((s) => s.updateConfig);
   const updateTitle = useWorkflowStore((s) => s.updateTitle);
   const duplicateNode = useWorkflowStore((s) => s.duplicateNode);
@@ -656,16 +793,25 @@ export const StepInspector: React.FC<{ node: WFNode; issues: Issue[]; entities: 
   const def = getNodeDef(node.data.kind);
   const color = CATEGORY_META[def.category].color;
   const Icon = ICONS[def.icon];
-  const scope = useMemo(() => (wf ? scopeFor(wf, node.id) : []), [wf, node.id]);
+  const stateMachines = useMemo(
+    () => collectStateMachines(workflows, projectStateMachines),
+    [workflows, projectStateMachines],
+  );
+  const scope = useMemo(() => (wf ? scopeFor(wf, node.id, entities) : []), [wf, node.id, entities]);
   const vars = useMemo(() => varOptions(scope, entities), [scope, entities]);
-  const entityUsage = useMemo(() => (wf ? analyzeWorkflowEntities(wf, entities) : []), [wf, entities]);
+  const stepEntities = useMemo(
+    () => (wf ? analyzeStepEntities(wf, node, entities, stateMachines) : []),
+    [wf, node, entities, stateMachines],
+  );
   const snippet = useMemo(
-    () => (wf && targetFramework === 'SPRING_BOOT' ? generateStepSnippet(wf, node.id, entities, basePackage) : null),
-    [wf, node.id, entities, basePackage, targetFramework],
+    () =>
+      wf && targetFramework === 'SPRING_BOOT'
+        ? generateStepSnippet(wf, node.id, entities, basePackage, stateMachines)
+        : null,
+    [wf, node.id, entities, basePackage, targetFramework, stateMachines],
   );
   const set = (patch: Partial<NodeConfig>) => updateConfig(node.id, patch);
   const trigger = isTrigger(node.data.kind);
-  const stateMachines = wf?.stateMachines ?? [];
 
   const copyVar = async (path: string) => {
     try {
@@ -707,48 +853,75 @@ export const StepInspector: React.FC<{ node: WFNode; issues: Issue[]; entities: 
 
       <div className="scroll-thin flex-1 space-y-4 overflow-y-auto px-4 py-4">
         {issues.length > 0 && (
-          <ul className="space-y-1 rounded-md border border-danger/30 bg-danger/5 p-2.5" aria-label="Problems with this step">
+          <ul className="space-y-1.5 rounded-md border border-danger/30 bg-danger/5 p-2.5" aria-label="Problems with this step">
             {issues.map((i, k) => (
-              <li key={k} className={`flex gap-1.5 text-xs ${i.level === 'error' ? 'text-danger' : 'text-warning'}`}>
-                <AlertTriangle size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
-                {i.message}
+              <li key={k} className="text-xs">
+                <div className={`flex gap-1.5 ${i.level === 'error' ? 'text-danger' : 'text-warning'}`}>
+                  <AlertTriangle size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
+                  <span>{i.message}</span>
+                </div>
+                {wf && i.fix && <IssueQuickFixBar issue={i} workflowId={wf.id} entities={entities} />}
               </li>
             ))}
           </ul>
         )}
 
-        {/* ERD Entities Used compact summary */}
-        {entityUsage.length > 0 && (
-          <div className="rounded-md border border-border bg-surface-2/50 px-2.5 py-2">
+        {/* Step-scoped ERD entity & fields summary */}
+        {stepEntities.length > 0 && (
+          <div
+            data-testid="step-entity-summary"
+            className="rounded-md border border-border bg-surface-2/50 px-2.5 py-2"
+          >
             <div className="mb-1.5 flex items-center gap-1.5 text-[0.65rem] font-semibold uppercase tracking-wider text-subtle">
               <Database size={11} aria-hidden="true" />
-              <span>ERD entities used</span>
+              <span>Entity used by this step</span>
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {entityUsage.map((u) => {
+            <div className="space-y-1.5">
+              {stepEntities.map((u) => {
                 const hasWarn = !u.exists || u.missingFields.length > 0;
                 return (
-                  <button
-                    key={u.name}
-                    type="button"
-                    onClick={() => jumpToErdEntity(u.name)}
-                    title={
-                      !u.exists
-                        ? `${u.name} is missing from the ERD — click to open ERD Designer`
-                        : u.missingFields.length > 0
-                          ? `Missing fields: ${u.missingFields.join(', ')} — click to open ERD Designer`
-                          : `Inspect ${u.name} in ERD Designer`
-                    }
-                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[0.7rem] font-medium transition-colors ${
-                      hasWarn
-                        ? 'border-warning/45 bg-warning/10 text-warning hover:bg-warning/15'
-                        : 'border-border bg-surface text-content hover:border-accent hover:text-accent'
-                    }`}
-                  >
-                    {hasWarn && <AlertTriangle size={10} aria-hidden="true" />}
-                    <span>{u.name}</span>
-                    <ArrowUpRight size={10} className="opacity-70" aria-hidden="true" />
-                  </button>
+                  <div key={u.name} className="flex flex-wrap items-center justify-between gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => jumpToErdEntity(u.name)}
+                      title={
+                        !u.exists
+                          ? `${u.name} is missing from the ERD — click to open ERD Designer`
+                          : u.missingFields.length > 0
+                            ? `Missing fields: ${u.missingFields.join(', ')} — click to open ERD Designer`
+                            : `Inspect ${u.name} in ERD Designer`
+                      }
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[0.7rem] font-medium transition-colors ${
+                        hasWarn
+                          ? 'border-warning/45 bg-warning/10 text-warning hover:bg-warning/15'
+                          : 'border-border bg-surface text-content hover:border-accent hover:text-accent'
+                      }`}
+                    >
+                      {hasWarn && <AlertTriangle size={10} aria-hidden="true" />}
+                      <span>{u.name}</span>
+                      <ArrowUpRight size={10} className="opacity-70" aria-hidden="true" />
+                    </button>
+                    {u.fieldsUsed.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {u.fieldsUsed.slice(0, 5).map((f) => {
+                          const isMissing = u.missingFields.includes(f);
+                          return (
+                            <span
+                              key={f}
+                              className={`rounded px-1.5 py-0.5 font-mono text-[0.62rem] ${
+                                isMissing ? 'bg-warning/15 text-warning' : 'bg-surface-3 text-muted'
+                              }`}
+                            >
+                              .{f}
+                            </span>
+                          );
+                        })}
+                        {u.fieldsUsed.length > 5 && (
+                          <span className="font-mono text-[0.62rem] text-subtle">+{u.fieldsUsed.length - 5}</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -785,6 +958,7 @@ export const StepInspector: React.FC<{ node: WFNode; issues: Issue[]; entities: 
               </label>
               <FieldEditor
                 field={f}
+                nodeKind={node.data.kind}
                 config={node.data.config}
                 set={set}
                 entities={entities}

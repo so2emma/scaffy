@@ -1,9 +1,20 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, ArrowRight, CheckCircle2, GitCommit, Plus, Trash2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  GitCommit,
+  Grid3X3,
+  Network,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type { StateMachine, Workflow } from '../../workflow/model';
 import { outgoing, triggerOf, type ErdEntity, type Issue } from '../../workflow/graph';
 import { getNodeDef } from '../../workflow/nodeDefs';
-import useWorkflowStore, { type AddStepTarget } from '../../store/useWorkflowStore';
+import useWorkflowStore, { collectStateMachines, type AddStepTarget } from '../../store/useWorkflowStore';
 import { useWorkflowUi } from './shared';
 
 interface StateMachinePanelProps {
@@ -32,12 +43,10 @@ function nextDefaultTransition(sm: StateMachine): { from: string; to: string } {
   if (states.length === 1) return { from: states[0], to: states[0] };
   const existing = new Set(sm.transitions.map((t) => `${t.from}->${t.to}`));
 
-  // Prefer natural sequential progression first (state[0]->state[1], state[1]->state[2], ...).
   for (let i = 0; i < states.length - 1; i++) {
     const key = `${states[i]}->${states[i + 1]}`;
     if (!existing.has(key)) return { from: states[i], to: states[i + 1] };
   }
-  // Otherwise pick any unused non-self-loop pair.
   for (const from of states) {
     for (const to of states) {
       if (from !== to && !existing.has(`${from}->${to}`)) {
@@ -68,12 +77,148 @@ function computeReachable(sm: StateMachine): Set<string> {
   return reachable;
 }
 
+/** Compact SVG directed state graph visualizing states and allowed transitions. */
+const StateMachineGraph: React.FC<{ sm: StateMachine; reachableStates: Set<string> }> = ({
+  sm,
+  reachableStates,
+}) => {
+  const states = sm.states;
+  if (states.length === 0) return null;
+
+  const cols = Math.min(3, Math.max(1, states.length));
+  const nodeW = 92;
+  const nodeH = 28;
+  const gapX = 28;
+  const gapY = 44;
+  const padX = 14;
+  const padY = 18;
+  const rows = Math.ceil(states.length / cols);
+  const svgW = padX * 2 + cols * nodeW + Math.max(0, cols - 1) * gapX;
+  const svgH = padY * 2 + rows * nodeH + Math.max(0, rows - 1) * gapY + 12;
+
+  const pos = new Map<string, { x: number; y: number; cx: number; cy: number }>();
+  states.forEach((s, i) => {
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const x = padX + col * (nodeW + gapX);
+    const y = padY + row * (nodeH + gapY);
+    pos.set(s, { x, y, cx: x + nodeW / 2, cy: y + nodeH / 2 });
+  });
+
+  const markerId = `sm-arrow-${sm.id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+
+  return (
+    <div className="scroll-thin overflow-x-auto rounded border border-border/70 bg-surface p-1.5">
+      <svg
+        width={svgW}
+        height={svgH}
+        viewBox={`0 0 ${svgW} ${svgH}`}
+        role="img"
+        aria-label={`${sm.name || 'State machine'} transition graph`}
+        className="mx-auto block max-w-full"
+      >
+        <defs>
+          <marker
+            id={markerId}
+            viewBox="0 0 10 10"
+            refX="8"
+            refY="5"
+            markerWidth="5"
+            markerHeight="5"
+            orient="auto-start-reverse"
+          >
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--c-accent)" />
+          </marker>
+        </defs>
+
+        {sm.transitions.map((t, idx) => {
+          const from = pos.get(t.from);
+          const to = pos.get(t.to);
+          if (!from || !to) return null;
+          if (t.from === t.to) {
+            const lx = from.cx;
+            const ly = from.y;
+            return (
+              <path
+                key={`${t.from}-${t.to}-${idx}`}
+                d={`M ${lx - 10} ${ly} C ${lx - 18} ${ly - 20}, ${lx + 18} ${ly - 20}, ${lx + 10} ${ly}`}
+                fill="none"
+                stroke="var(--c-warning)"
+                strokeWidth={1.5}
+                markerEnd={`url(#${markerId})`}
+              />
+            );
+          }
+          const dx = to.cx - from.cx;
+          const dy = to.cy - from.cy;
+          const dist = Math.hypot(dx, dy) || 1;
+          const ux = dx / dist;
+          const uy = dy / dist;
+          const startX = from.cx + ux * (nodeW / 2 - 4);
+          const startY = from.cy + uy * (nodeH / 2);
+          const endX = to.cx - ux * (nodeW / 2 + 2);
+          const endY = to.cy - uy * (nodeH / 2);
+          const curve = dy === 0 && Math.abs(dx) > nodeW + gapX + 10 ? -24 : 12;
+          const midX = (startX + endX) / 2 - uy * curve;
+          const midY = (startY + endY) / 2 + ux * curve;
+          return (
+            <path
+              key={`${t.from}-${t.to}-${idx}`}
+              d={`M ${startX} ${startY} Q ${midX} ${midY} ${endX} ${endY}`}
+              fill="none"
+              stroke="var(--c-accent)"
+              strokeWidth={1.5}
+              opacity={0.85}
+              markerEnd={`url(#${markerId})`}
+            />
+          );
+        })}
+
+        {states.map((s) => {
+          const p = pos.get(s)!;
+          const isInit = sm.initialState === s;
+          const isUnreachable = Boolean(sm.initialState) && !reachableStates.has(s);
+          const stroke = isInit
+            ? 'var(--c-accent)'
+            : isUnreachable
+              ? 'var(--c-warning)'
+              : 'var(--c-border-strong)';
+          const fill = isInit ? 'color-mix(in srgb, var(--c-accent) 14%, var(--c-surface))' : 'var(--c-surface-2)';
+          const label = s.length > 11 ? `${s.slice(0, 10)}…` : s;
+          return (
+            <g key={s}>
+              <rect x={p.x} y={p.y} width={nodeW} height={nodeH} rx={6} fill={fill} stroke={stroke} strokeWidth={1.5} />
+              <text
+                x={p.cx}
+                y={p.cy + 3.5}
+                textAnchor="middle"
+                fontSize={9.5}
+                fontFamily="var(--f-mono)"
+                fontWeight={isInit ? 600 : 500}
+                fill={isInit ? 'var(--c-accent)' : 'var(--c-content)'}
+              >
+                {label}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
+};
+
 export const StateMachinePanel: React.FC<StateMachinePanelProps> = ({ wf, entities, issues, onClose }) => {
+  const workflows = useWorkflowStore((s) => s.workflows);
+  const projectStateMachines = useWorkflowStore((s) => s.stateMachines);
   const addStateMachine = useWorkflowStore((s) => s.addStateMachine);
   const updateStateMachine = useWorkflowStore((s) => s.updateStateMachine);
   const deleteStateMachine = useWorkflowStore((s) => s.deleteStateMachine);
-  const stateMachines = wf.stateMachines ?? [];
-  const [expanded, setExpanded] = useState<string | null>(stateMachines[0]?.id ?? null);
+
+  const allStateMachines = useMemo(
+    () => collectStateMachines(workflows, projectStateMachines),
+    [workflows, projectStateMachines],
+  );
+  const [expanded, setExpanded] = useState<string | null>(allStateMachines[0]?.id ?? null);
 
   const handleAdd = () => {
     const id = addStateMachine(wf.id, {
@@ -86,11 +231,9 @@ export const StateMachinePanel: React.FC<StateMachinePanelProps> = ({ wf, entiti
     setExpanded(id);
   };
 
-  const handleDelete = (smId: string) => {
-    if (window.confirm('Delete this state machine? Workflow steps using it will break.')) {
-      deleteStateMachine(wf.id, smId);
-      if (expanded === smId) setExpanded(null);
-    }
+  const handleDeleteConfirmed = (smId: string) => {
+    deleteStateMachine(wf.id, smId);
+    if (expanded === smId) setExpanded(null);
   };
 
   const smIssues = issues.filter((i) => i.nodeId === null);
@@ -103,7 +246,7 @@ export const StateMachinePanel: React.FC<StateMachinePanelProps> = ({ wf, entiti
         </span>
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold text-content">State Machines</h2>
-          <p className="text-xs text-muted">Define allowed state transitions for entities</p>
+          <p className="text-xs text-muted">Shared entity lifecycle definitions reusable across workflows</p>
         </div>
         <button
           type="button"
@@ -127,24 +270,25 @@ export const StateMachinePanel: React.FC<StateMachinePanelProps> = ({ wf, entiti
           </ul>
         )}
 
-        {stateMachines.length === 0 && (
+        {allStateMachines.length === 0 && (
           <div className="rounded-md border border-border bg-surface-2/50 p-4 text-center">
             <p className="text-sm text-muted">
-              No state machines yet. State machines let you define valid transitions between enum values on your entities.
+              No state machines yet. Define valid transitions on any Enum field and reuse them across workflows.
             </p>
           </div>
         )}
 
-        {stateMachines.map((sm) => (
+        {allStateMachines.map((sm) => (
           <StateMachineEditor
             key={sm.id}
             sm={sm}
             wf={wf}
+            allWorkflows={workflows}
             entities={entities}
             expanded={expanded === sm.id}
             onToggle={() => setExpanded(expanded === sm.id ? null : sm.id)}
             onUpdate={(patch) => updateStateMachine(wf.id, sm.id, patch)}
-            onDelete={() => handleDelete(sm.id)}
+            onDelete={() => handleDeleteConfirmed(sm.id)}
           />
         ))}
       </div>
@@ -162,6 +306,7 @@ export const StateMachinePanel: React.FC<StateMachinePanelProps> = ({ wf, entiti
 interface StateMachineEditorProps {
   sm: StateMachine;
   wf: Workflow;
+  allWorkflows: Workflow[];
   entities: ErdEntity[];
   expanded: boolean;
   onToggle: () => void;
@@ -172,6 +317,7 @@ interface StateMachineEditorProps {
 const StateMachineEditor: React.FC<StateMachineEditorProps> = ({
   sm,
   wf,
+  allWorkflows,
   entities,
   expanded,
   onToggle,
@@ -181,6 +327,9 @@ const StateMachineEditor: React.FC<StateMachineEditorProps> = ({
   const addStep = useWorkflowStore((s) => s.addStep);
   const selectNode = useWorkflowStore((s) => s.selectNode);
   const setPanel = useWorkflowUi((s) => s.setPanel);
+  const [previewMode, setPreviewMode] = useState<'matrix' | 'graph'>('matrix');
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+
   const entity = entities.find((e) => e.name === sm.entity);
 
   const enforcingNodes = useMemo(
@@ -188,7 +337,16 @@ const StateMachineEditor: React.FC<StateMachineEditorProps> = ({
     [wf.nodes, sm.id],
   );
 
+  const enforcingWorkflowCount = useMemo(
+    () =>
+      allWorkflows.filter((w) =>
+        w.nodes.some((n) => n.data.kind === 'state.transition' && n.data.config.stateMachineId === sm.id),
+      ).length,
+    [allWorkflows, sm.id],
+  );
+
   const reachableStates = useMemo(() => computeReachable(sm), [sm]);
+  const transitionSet = useMemo(() => new Set(sm.transitions.map((t) => `${t.from}->${t.to}`)), [sm.transitions]);
 
   const handleEntityChange = (entityName: string) => {
     onUpdate({ entity: entityName, field: '', states: [], initialState: undefined, transitions: [] });
@@ -198,6 +356,16 @@ const StateMachineEditor: React.FC<StateMachineEditorProps> = ({
     const newField = entities.find((e) => e.name === sm.entity)?.attributes.find((a) => a.name === fieldName);
     const newStates = newField?.type === 'Enum' && newField.enumValues ? newField.enumValues : [];
     onUpdate({ field: fieldName, states: newStates, initialState: newStates[0], transitions: [] });
+  };
+
+  const toggleMatrixCell = (from: string, to: string) => {
+    if (from === to) return;
+    const key = `${from}->${to}`;
+    if (transitionSet.has(key)) {
+      onUpdate({ transitions: sm.transitions.filter((t) => !(t.from === from && t.to === to)) });
+    } else {
+      onUpdate({ transitions: [...sm.transitions, { from, to }] });
+    }
   };
 
   const handleTransitionAdd = () => {
@@ -247,28 +415,52 @@ const StateMachineEditor: React.FC<StateMachineEditorProps> = ({
                 <CheckCircle2 size={10} aria-hidden="true" />
                 {enforcingNodes.length} step{enforcingNodes.length > 1 ? 's' : ''}
               </span>
+            ) : enforcingWorkflowCount > 0 ? (
+              <span className="shrink-0 rounded bg-accent/12 px-1.5 py-0.5 text-[0.62rem] font-medium text-accent">
+                {enforcingWorkflowCount} workflow{enforcingWorkflowCount > 1 ? 's' : ''}
+              </span>
             ) : (
               <span className="shrink-0 rounded bg-surface-3 px-1.5 py-0.5 text-[0.62rem] text-muted">
                 Unenforced
               </span>
             )}
           </div>
-          <div className="truncate text-xs text-muted">
+          <div className="truncate font-mono text-[0.7rem] text-muted">
             {sm.entity && sm.field ? `${sm.entity}.${sm.field}` : 'Not configured'}
           </div>
         </div>
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onDelete();
-          }}
-          className="rounded p-1 text-subtle hover:bg-danger/10 hover:text-danger"
-          title="Delete state machine"
-          aria-label={`Delete ${sm.name}`}
-        >
-          <Trash2 size={13} aria-hidden="true" />
-        </button>
+
+        {/* Inline non-blocking delete confirmation (replaces window.confirm) */}
+        <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
+          {confirmingDelete ? (
+            <>
+              <button
+                type="button"
+                onClick={onDelete}
+                className="rounded bg-danger px-2 py-0.5 text-[0.65rem] font-semibold text-white hover:bg-danger-hover"
+              >
+                Delete
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmingDelete(false)}
+                className="rounded border border-border bg-surface px-1.5 py-0.5 text-[0.65rem] font-medium text-muted hover:text-content"
+              >
+                Cancel
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmingDelete(true)}
+              className="rounded p-1 text-subtle hover:bg-danger/10 hover:text-danger"
+              title="Delete state machine"
+              aria-label={`Delete ${sm.name}`}
+            >
+              <Trash2 size={13} aria-hidden="true" />
+            </button>
+          )}
+        </div>
       </div>
 
       {expanded && (
@@ -332,6 +524,7 @@ const StateMachineEditor: React.FC<StateMachineEditorProps> = ({
               onChange={(e) => handleEntityChange(e.target.value)}
             >
               <option value="">Select an entity…</option>
+              {sm.entity && !entity && <option value={sm.entity}>{sm.entity} (missing)</option>}
               {entities.map((e) => (
                 <option key={e.name} value={e.name}>
                   {e.name}
@@ -391,18 +584,47 @@ const StateMachineEditor: React.FC<StateMachineEditorProps> = ({
                 </select>
               </div>
 
-              {/* Compact visual transition preview */}
+              {/* Interactive Transition Matrix / Visual Graph preview */}
               <div
                 data-testid="sm-visual-preview"
                 className="space-y-2 rounded-md border border-border bg-surface-2/60 p-2.5"
               >
-                <div className="flex items-center justify-between text-[0.65rem] font-semibold uppercase tracking-wider text-subtle">
-                  <span>State flow preview</span>
-                  <span>
-                    {sm.states.length} states · {sm.transitions.length} transitions
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[0.65rem] font-semibold uppercase tracking-wider text-subtle">
+                    State flow ({sm.states.length} · {sm.transitions.length})
                   </span>
+                  <div
+                    role="group"
+                    aria-label="State machine preview view"
+                    className="flex overflow-hidden rounded border border-border bg-surface text-[0.62rem] font-medium"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={previewMode === 'matrix'}
+                      onClick={() => setPreviewMode('matrix')}
+                      className={`flex items-center gap-1 px-1.5 py-0.5 ${
+                        previewMode === 'matrix' ? 'bg-accent/15 text-accent' : 'text-muted hover:text-content'
+                      }`}
+                    >
+                      <Grid3X3 size={10} aria-hidden="true" />
+                      Matrix
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={previewMode === 'graph'}
+                      onClick={() => setPreviewMode('graph')}
+                      className={`flex items-center gap-1 border-l border-border px-1.5 py-0.5 ${
+                        previewMode === 'graph' ? 'bg-accent/15 text-accent' : 'text-muted hover:text-content'
+                      }`}
+                    >
+                      <Network size={10} aria-hidden="true" />
+                      Graph
+                    </button>
+                  </div>
                 </div>
-                <div className="flex flex-wrap gap-1.5">
+
+                {/* State pills showing initial & reachability */}
+                <div className="flex flex-wrap gap-1">
                   {sm.states.map((state) => {
                     const isInit = sm.initialState === state;
                     const isUnreachable = Boolean(sm.initialState) && !reachableStates.has(state);
@@ -416,7 +638,7 @@ const StateMachineEditor: React.FC<StateMachineEditorProps> = ({
                               ? 'Unreachable from initial state'
                               : 'Reachable state'
                         }
-                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[0.68rem] font-medium ${
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[0.64rem] font-medium ${
                           isInit
                             ? 'border-accent bg-accent/15 text-accent'
                             : isUnreachable
@@ -425,22 +647,80 @@ const StateMachineEditor: React.FC<StateMachineEditorProps> = ({
                         }`}
                       >
                         {isInit && <span className="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true" />}
-                        {isUnreachable && <AlertTriangle size={10} aria-hidden="true" />}
+                        {isUnreachable && <AlertTriangle size={9} aria-hidden="true" />}
                         <span>{state}</span>
                       </span>
                     );
                   })}
                 </div>
+
+                {previewMode === 'matrix' ? (
+                  <div className="scroll-thin overflow-x-auto">
+                    <table className="w-full border-collapse text-center font-mono text-[0.62rem]">
+                      <thead>
+                        <tr>
+                          <th className="p-1 text-left font-sans text-[0.58rem] font-medium uppercase text-subtle">
+                            From \ To
+                          </th>
+                          {sm.states.map((to) => (
+                            <th key={to} className="max-w-[64px] truncate p-1 font-medium text-muted" title={to}>
+                              {to.slice(0, 6)}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sm.states.map((from) => (
+                          <tr key={from} className="border-t border-border/60">
+                            <th
+                              scope="row"
+                              className="max-w-[72px] truncate py-1 pr-1.5 text-left font-medium text-content"
+                              title={from}
+                            >
+                              {from}
+                            </th>
+                            {sm.states.map((to) => {
+                              const isSelf = from === to;
+                              const active = transitionSet.has(`${from}->${to}`);
+                              return (
+                                <td key={to} className="p-0.5">
+                                  <button
+                                    type="button"
+                                    disabled={isSelf}
+                                    aria-pressed={active}
+                                    aria-label={`Toggle transition ${from} to ${to}`}
+                                    title={isSelf ? 'Same state' : `${from} → ${to}`}
+                                    onClick={() => toggleMatrixCell(from, to)}
+                                    className={`mx-auto flex h-5 w-5 items-center justify-center rounded border transition-colors ${
+                                      isSelf
+                                        ? 'cursor-default border-transparent bg-surface-3/40 text-subtle/50'
+                                        : active
+                                          ? 'border-accent bg-accent text-white'
+                                          : 'border-border bg-surface text-subtle hover:border-accent/60'
+                                    }`}
+                                  >
+                                    {isSelf ? '·' : active ? <Check size={10} aria-hidden="true" /> : ''}
+                                  </button>
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <StateMachineGraph sm={sm} reachableStates={reachableStates} />
+                )}
+
                 {sm.transitions.length > 0 && (
-                  <div className="space-y-1 border-t border-border/70 pt-2">
+                  <div className="space-y-1 border-t border-border/70 pt-1.5">
                     {sm.transitions.map((t, i) => (
-                      <div key={i} className="flex items-center gap-1.5 font-mono text-[0.68rem] text-muted">
+                      <div key={i} className="flex items-center gap-1.5 font-mono text-[0.65rem] text-muted">
                         <span className="rounded bg-surface px-1.5 py-0.5 text-content">{t.from}</span>
-                        <ArrowRight size={11} className="shrink-0 text-accent" aria-hidden="true" />
+                        <ArrowRight size={10} className="shrink-0 text-accent" aria-hidden="true" />
                         <span className="rounded bg-surface px-1.5 py-0.5 text-content">{t.to}</span>
-                        {t.from === t.to && (
-                          <span className="text-[0.62rem] text-warning">(self-loop)</span>
-                        )}
+                        {t.from === t.to && <span className="text-[0.6rem] text-warning">(self-loop)</span>}
                       </div>
                     ))}
                   </div>
@@ -489,7 +769,7 @@ const StateMachineEditor: React.FC<StateMachineEditorProps> = ({
                     </div>
                   ))}
                   {sm.transitions.length === 0 && (
-                    <p className="text-xs text-muted">No transitions yet. Add at least one to make the state machine useful.</p>
+                    <p className="text-xs text-muted">Click any cell in the matrix above or add a transition below.</p>
                   )}
                   <button
                     type="button"

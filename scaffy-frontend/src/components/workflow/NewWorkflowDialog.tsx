@@ -1,9 +1,19 @@
-import React, { useEffect, useState } from 'react';
-import { ArrowRight, Check, Database, Plus, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  Database,
+  GitBranch,
+  Plus,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { NODE_DEFS, describeCron, isTrigger } from '../../workflow/nodeDefs';
 import type { NodeConfig, NodeKind } from '../../workflow/model';
-import { WORKFLOW_TEMPLATES } from '../../workflow/templates';
-import { applyTemplate } from '../../workflow/applyTemplate';
+import { WORKFLOW_TEMPLATES, type WorkflowTemplate } from '../../workflow/templates';
+import { applyTemplate, CREATE_NEW_ENTITY } from '../../workflow/applyTemplate';
+import { buildEntityRecipes } from '../../workflow/recipes';
 import useWorkflowStore from '../../store/useWorkflowStore';
 import { useToast } from '../../hooks/useToast';
 import { ICONS, useErdEntities, useWorkflowUi } from './shared';
@@ -22,6 +32,27 @@ function slugifyPath(raw: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
+/** Suggests a default mapping from a template entity role (e.g. PurchaseOrder) to an existing ERD entity (e.g. Order). */
+function suggestEntityMapping(tpl: WorkflowTemplate, erdNames: string[]): Record<string, string> {
+  const mapping: Record<string, string> = {};
+  const lowerMap = new Map(erdNames.map((n) => [n.toLowerCase(), n]));
+  for (const req of tpl.entities) {
+    const exact = lowerMap.get(req.name.toLowerCase());
+    if (exact) {
+      mapping[req.name] = exact;
+      continue;
+    }
+    // Fuzzy match: e.g. PurchaseOrder <-> Order, SalesReport <-> Report
+    const reqLower = req.name.toLowerCase();
+    const fuzzy = erdNames.find((e) => {
+      const el = e.toLowerCase();
+      return el.length >= 3 && (reqLower.includes(el) || el.includes(reqLower));
+    });
+    mapping[req.name] = fuzzy ?? CREATE_NEW_ENTITY;
+  }
+  return mapping;
+}
+
 export interface NewWorkflowDialogProps {
   open: boolean;
   onClose: () => void;
@@ -35,25 +66,53 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
   initialEntity,
   initialTrigger,
 }) => {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const pressedOutsideRef = useRef(false);
   const createWorkflow = useWorkflowStore((s) => s.createWorkflow);
+  const addWorkflow = useWorkflowStore((s) => s.addWorkflow);
   const setPanel = useWorkflowUi((s) => s.setPanel);
   const entities = useErdEntities();
   const { showToast } = useToast();
 
   const [name, setName] = useState('');
-  const [trigger, setTrigger] = useState<NodeKind>(initialTrigger ?? (initialEntity ? 'trigger.entity' : 'trigger.manual'));
+  const [trigger, setTrigger] = useState<NodeKind>(
+    initialTrigger ?? (initialEntity ? 'trigger.entity' : 'trigger.manual'),
+  );
   const [entity, setEntity] = useState(initialEntity ?? '');
   const [event, setEvent] = useState<'created' | 'updated' | 'deleted'>('created');
   const [apiPath, setApiPath] = useState('');
   const [webhookPath, setWebhookPath] = useState('/webhooks/incoming');
   const [cron, setCron] = useState('0 0 9 * * *');
 
+  // Entity recipe selection
+  const [recipeEntityOverride, setRecipeEntityOverride] = useState<string | null>(initialEntity ?? null);
+
+  // Optional template entity mapping step
+  const [mappingTemplate, setMappingTemplate] = useState<WorkflowTemplate | null>(null);
+  const [entityMapping, setEntityMapping] = useState<Record<string, string>>({});
+
   useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+    const dlg = dialogRef.current;
+    if (!dlg) return;
+    if (open && !dlg.open) {
+      dlg.showModal();
+    } else if (!open && dlg.open) {
+      dlg.close();
+    }
+  }, [open]);
+
+  const erdMap = useMemo(() => new Map(entities.map((e) => [e.name, e])), [entities]);
+  const activeRecipeEntityName =
+    (recipeEntityOverride && erdMap.has(recipeEntityOverride) ? recipeEntityOverride : null) ??
+    (entity && erdMap.has(entity) ? entity : null) ??
+    entities[0]?.name ??
+    null;
+  const activeRecipeEntity = activeRecipeEntityName ? erdMap.get(activeRecipeEntityName) ?? null : null;
+
+  const entityRecipes = useMemo(
+    () => (activeRecipeEntity ? buildEntityRecipes(activeRecipeEntity, entities) : []),
+    [activeRecipeEntity, entities],
+  );
 
   if (!open) return null;
 
@@ -84,20 +143,67 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
     onClose();
   };
 
-  const erdMap = new Map(entities.map((e) => [e.name, e]));
+  const openMappingFor = (tpl: WorkflowTemplate) => {
+    setMappingTemplate(tpl);
+    setEntityMapping(
+      suggestEntityMapping(
+        tpl,
+        entities.map((e) => e.name),
+      ),
+    );
+  };
+
+  const confirmMappedTemplate = () => {
+    if (!mappingTemplate) return;
+    const r = applyTemplate(mappingTemplate, entityMapping);
+    const notes: string[] = [];
+    const mappedPairs = Object.entries(r.mappedEntities).map(([from, to]) => `${from}→${to}`);
+    if (mappedPairs.length) notes.push(`Mapped ${mappedPairs.join(', ')}`);
+    const added = [...r.addedEntities.map((e) => `entity ${e}`), ...r.addedFields];
+    if (added.length) notes.push(`Added to ERD: ${added.join(', ')}`);
+    showToast(
+      `Created "${mappingTemplate.name}"${notes.length ? `. ${notes.join(' · ')}` : ''}`,
+      'success',
+      5000,
+    );
+    setMappingTemplate(null);
+    setPanel(null);
+    onClose();
+  };
+
+  const isOutsideDialog = (e: React.PointerEvent<HTMLDialogElement>, dlg: HTMLDialogElement) => {
+    const r = dlg.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
-      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+    <dialog
+      ref={dialogRef}
+      aria-labelledby="new-wf-title"
+      {...({ closedby: 'any' } as Record<string, string>)}
+      onClose={() => onClose()}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      onPointerDown={(e) => {
+        if (dialogRef.current) pressedOutsideRef.current = isOutsideDialog(e, dialogRef.current);
+      }}
+      onPointerUp={(e) => {
+        if (
+          !('closedBy' in HTMLDialogElement.prototype) &&
+          pressedOutsideRef.current &&
+          dialogRef.current &&
+          isOutsideDialog(e, dialogRef.current)
+        ) {
+          onClose();
+        }
+        pressedOutsideRef.current = false;
+      }}
+      className="m-auto max-h-[90vh] w-[min(58rem,calc(100vw-2rem))] overflow-hidden rounded-xl border border-border bg-surface p-0 text-content shadow-2xl"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="new-wf-title"
-        className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-2xl"
-      >
-        <div className="flex items-center justify-between border-b border-border px-5 py-4">
+      <div className="flex max-h-[90vh] flex-col">
+        <div className="flex shrink-0 items-center justify-between border-b border-border px-5 py-3.5">
           <div>
             <h2 id="new-wf-title" className="text-base font-semibold text-content">
               New workflow
@@ -118,7 +224,8 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
           </button>
         </div>
 
-        <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto md:grid-cols-[340px_1fr] md:overflow-hidden">
+        <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto md:grid-cols-[320px_1fr] md:overflow-hidden">
+          {/* Left column: Start blank */}
           <form
             onSubmit={createBlank}
             className="scroll-thin space-y-4 overflow-y-auto border-b border-border p-5 md:border-b-0 md:border-r"
@@ -159,7 +266,11 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
                         checked={on}
                         onChange={() => setTrigger(d.kind)}
                       />
-                      <Icon size={16} className={on ? 'mt-0.5 shrink-0 text-accent' : 'mt-0.5 shrink-0 text-muted'} aria-hidden="true" />
+                      <Icon
+                        size={16}
+                        className={on ? 'mt-0.5 shrink-0 text-accent' : 'mt-0.5 shrink-0 text-muted'}
+                        aria-hidden="true"
+                      />
                       <span>
                         <span className="block text-sm font-medium text-content">{d.label}</span>
                         <span className="block text-xs text-muted">{d.description}</span>
@@ -186,7 +297,10 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
                       id="wf-trigger-entity"
                       className="select !bg-surface !py-1.5 !text-xs"
                       value={entity}
-                      onChange={(e) => setEntity(e.target.value)}
+                      onChange={(e) => {
+                        setEntity(e.target.value);
+                        if (e.target.value) setRecipeEntityOverride(e.target.value);
+                      }}
                     >
                       <option value="">Select an entity…</option>
                       {entity && !erdMap.has(entity) && <option value={entity}>{entity} (missing)</option>}
@@ -295,95 +409,316 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
             </button>
           </form>
 
-          <div className="scroll-thin min-h-0 overflow-y-auto p-5">
-            <h3 className="mb-1 text-sm font-semibold text-content">Start from a template</h3>
-            <p className="mb-3 text-xs text-muted">
-              Fully configured, tested flows. Matching ERD entities are reused automatically; missing entities or fields are added cleanly.
-            </p>
-            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-              {WORKFLOW_TEMPLATES.map((t) => {
-                const matchedEntities: string[] = [];
-                const addedEntities: string[] = [];
-                const addedFields: string[] = [];
+          {/* Right column: Entity-Aware Recipes + Built-in Templates (or Template Mapping view) */}
+          <div className="scroll-thin min-h-0 space-y-5 overflow-y-auto p-5">
+            {mappingTemplate ? (
+              <div data-testid="template-entity-mapping" className="space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setMappingTemplate(null)}
+                    className="btn btn-ghost btn-sm !px-1.5"
+                  >
+                    <ArrowLeft size={13} aria-hidden="true" />
+                    Back to templates
+                  </button>
+                  <span className="text-xs font-medium text-muted">Optional entity mapping</span>
+                </div>
 
-                for (const req of t.entities) {
-                  const existing = erdMap.get(req.name);
-                  if (!existing) {
-                    addedEntities.push(req.name);
-                  } else {
-                    matchedEntities.push(req.name);
-                    const existingAttrs = new Set(existing.attributes.map((a) => a.name));
-                    for (const a of req.attributes) {
-                      if (!existingAttrs.has(a.name)) addedFields.push(`${req.name}.${a.name}`);
-                    }
-                  }
-                }
+                <div>
+                  <h3 className="text-sm font-semibold text-content">
+                    Map entities for &ldquo;{mappingTemplate.name}&rdquo;
+                  </h3>
+                  <p className="mt-1 text-xs text-muted">
+                    Reuse your existing ERD entities instead of creating duplicates. Any missing fields required by the
+                    workflow will be appended cleanly to the mapped entity.
+                  </p>
+                </div>
 
-                const steps = t.build().nodes.length;
-                return (
-                  <article key={t.id} className="flex flex-col rounded-lg border border-border bg-surface-2/40 p-3.5">
-                    <div className="mb-1 flex items-center justify-between gap-2">
-                      <span className="text-[0.65rem] font-semibold uppercase tracking-wider text-accent">
-                        {t.category}
-                      </span>
-                      <span className="font-mono text-[0.65rem] text-subtle">{steps} steps</span>
+                <div className="space-y-3">
+                  {mappingTemplate.entities.map((req) => {
+                    const selectedTarget = entityMapping[req.name] ?? CREATE_NEW_ENTITY;
+                    const targetEnt =
+                      selectedTarget !== CREATE_NEW_ENTITY ? erdMap.get(selectedTarget) : undefined;
+                    const existingAttrs = new Set(targetEnt?.attributes.map((a) => a.name) ?? []);
+                    const fieldsToAdd = targetEnt
+                      ? req.attributes.filter((a) => !a.primaryKey && !existingAttrs.has(a.name))
+                      : [];
+                    return (
+                      <div
+                        key={req.name}
+                        className="rounded-lg border border-border bg-surface-2/60 p-3 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <Database size={13} className="text-accent" aria-hidden="true" />
+                            <span className="font-semibold text-content">{req.name}</span>
+                            <span className="text-[0.68rem] text-subtle">
+                              ({req.attributes.length} fields)
+                            </span>
+                          </div>
+                          <select
+                            aria-label={`Map template entity ${req.name}`}
+                            value={selectedTarget}
+                            onChange={(e) =>
+                              setEntityMapping((prev) => ({ ...prev, [req.name]: e.target.value }))
+                            }
+                            className="select !w-52 !bg-surface !py-1 !text-xs"
+                          >
+                            <option value={CREATE_NEW_ENTITY}>+ Create new entity &ldquo;{req.name}&rdquo;</option>
+                            {entities.map((ent) => (
+                              <option key={ent.name} value={ent.name}>
+                                Use existing: {ent.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="mt-2 text-[0.68rem] text-muted">
+                          {selectedTarget === CREATE_NEW_ENTITY ? (
+                            <span>Will add a new {req.name} entity to your ERD.</span>
+                          ) : fieldsToAdd.length === 0 ? (
+                            <span className="text-success">
+                              All required fields already exist on {selectedTarget}.
+                            </span>
+                          ) : (
+                            <span>
+                              Will append {fieldsToAdd.length} field(s) to <strong>{selectedTarget}</strong>:{' '}
+                              <code className="font-mono text-content">
+                                {fieldsToAdd.map((f) => f.name).join(', ')}
+                              </code>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setMappingTemplate(null)}
+                    className="btn btn-secondary btn-sm"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={confirmMappedTemplate}
+                    className="btn btn-accent btn-sm"
+                  >
+                    Apply with mapping
+                    <ArrowRight size={13} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                {/* Entity-Aware Recipes generated directly from the user's ERD schema */}
+                {activeRecipeEntity && entityRecipes.length > 0 && (
+                  <section data-testid="entity-recipes-section" className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Sparkles size={14} className="text-accent" aria-hidden="true" />
+                        <h3 className="text-sm font-semibold text-content">
+                          Recipes for {activeRecipeEntity.name}
+                        </h3>
+                      </div>
+                      {entities.length > 1 && (
+                        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Choose entity for recipes">
+                          {entities.map((ent) => (
+                            <button
+                              key={ent.name}
+                              type="button"
+                              aria-pressed={ent.name === activeRecipeEntity.name}
+                              onClick={() => setRecipeEntityOverride(ent.name)}
+                              className={`rounded-md border px-2 py-0.5 text-[0.68rem] font-medium transition-colors ${
+                                ent.name === activeRecipeEntity.name
+                                  ? 'border-accent bg-accent/15 text-accent'
+                                  : 'border-border bg-surface-2 text-muted hover:text-content'
+                              }`}
+                            >
+                              {ent.name}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                    <h4 className="text-sm font-semibold text-content">{t.name}</h4>
-                    <p className="mt-1 flex-1 text-xs leading-relaxed text-muted">{t.description}</p>
-                    <div className="mt-2 flex flex-wrap gap-1">
-                      {t.highlights.map((h) => (
-                        <span key={h} className="rounded bg-surface-3 px-1.5 py-0.5 text-[0.65rem] text-muted">
-                          {h}
-                        </span>
+                    <p className="text-xs text-muted">
+                      Tailored to your <strong className="text-content">{activeRecipeEntity.name}</strong> schema
+                      (fields, enums, dates &amp; relationships) — zero extra entities added.
+                    </p>
+                    <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+                      {entityRecipes.map((recipe) => (
+                        <article
+                          key={recipe.id}
+                          className="flex flex-col rounded-lg border border-accent/25 bg-accent/5 p-3"
+                        >
+                          <div className="mb-1 flex items-center justify-between gap-2">
+                            <span className="text-[0.64rem] font-semibold uppercase tracking-wider text-accent">
+                              {recipe.badge}
+                            </span>
+                            <span className="font-mono text-[0.64rem] text-subtle">
+                              {activeRecipeEntity.name}
+                            </span>
+                          </div>
+                          <h4 className="text-xs font-semibold text-content">{recipe.title}</h4>
+                          <p className="mt-1 flex-1 text-[0.72rem] leading-relaxed text-muted">
+                            {recipe.description}
+                          </p>
+                          <div className="mt-2 flex flex-wrap gap-1">
+                            {recipe.highlights.map((h) => (
+                              <span
+                                key={h}
+                                className="rounded bg-surface px-1.5 py-0.5 text-[0.63rem] text-muted"
+                              >
+                                {h}
+                              </span>
+                            ))}
+                          </div>
+                          <div className="mt-2.5 flex justify-end">
+                            <button
+                              type="button"
+                              aria-label={`Use recipe ${recipe.title}`}
+                              onClick={() => {
+                                const { workflow } = recipe.build();
+                                addWorkflow(workflow);
+                                showToast(`Created "${workflow.name}" for ${activeRecipeEntity.name}`, 'success');
+                                setPanel(null);
+                                onClose();
+                              }}
+                              className="btn btn-accent btn-sm !py-1"
+                            >
+                              Use recipe <ArrowRight size={12} aria-hidden="true" />
+                            </button>
+                          </div>
+                        </article>
                       ))}
                     </div>
+                  </section>
+                )}
 
-                    {/* Clear ERD impact breakdown */}
-                    <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-border/70 pt-2 text-[0.66rem]">
-                      {matchedEntities.length > 0 && (
-                        <span className="inline-flex items-center gap-1 rounded border border-success/35 bg-success/10 px-1.5 py-0.5 font-medium text-success">
-                          <Check size={10} aria-hidden="true" />
-                          Matches: {matchedEntities.join(', ')}
-                        </span>
-                      )}
-                      {addedEntities.length > 0 && (
-                        <span className="inline-flex items-center gap-1 rounded border border-accent/35 bg-accent/10 px-1.5 py-0.5 font-medium text-accent">
-                          <Plus size={10} aria-hidden="true" />
-                          Adds entities: {addedEntities.join(', ')}
-                        </span>
-                      )}
-                      {addedFields.length > 0 && (
-                        <span className="inline-flex items-center gap-1 rounded border border-warning/35 bg-warning/10 px-1.5 py-0.5 font-medium text-warning">
-                          <Database size={10} aria-hidden="true" />
-                          Adds fields: {addedFields.slice(0, 3).join(', ')}
-                          {addedFields.length > 3 ? ` +${addedFields.length - 3}` : ''}
-                        </span>
-                      )}
-                    </div>
+                {/* Built-in full templates */}
+                <section className="space-y-2.5">
+                  <div>
+                    <h3 className="text-sm font-semibold text-content">Start from a template</h3>
+                    <p className="mt-0.5 text-xs text-muted">
+                      Fully configured, tested flows. Reuse matching ERD entities or map template roles to your
+                      existing entities.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                    {WORKFLOW_TEMPLATES.map((t) => {
+                      const matchedEntities: string[] = [];
+                      const addedEntities: string[] = [];
+                      const addedFields: string[] = [];
 
-                    <div className="mt-3 flex items-center justify-end">
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        aria-label={`Use template ${t.name}`}
-                        onClick={() => {
-                          const r = applyTemplate(t);
-                          const extra = [...r.addedEntities.map((e) => `entity ${e}`), ...r.addedFields].join(', ');
-                          showToast(`Created "${t.name}"${extra ? `. Added to ERD: ${extra}` : ''}`, 'success', 5000);
-                          setPanel(null);
-                          onClose();
-                        }}
-                      >
-                        Use <ArrowRight size={13} aria-hidden="true" />
-                      </button>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
+                      for (const req of t.entities) {
+                        const existing = erdMap.get(req.name);
+                        if (!existing) {
+                          addedEntities.push(req.name);
+                        } else {
+                          matchedEntities.push(req.name);
+                          const existingAttrs = new Set(existing.attributes.map((a) => a.name));
+                          for (const a of req.attributes) {
+                            if (!existingAttrs.has(a.name)) addedFields.push(`${req.name}.${a.name}`);
+                          }
+                        }
+                      }
+
+                      const steps = t.build().nodes.length;
+                      const canMapToExisting = entities.length > 0 && addedEntities.length > 0;
+                      return (
+                        <article
+                          key={t.id}
+                          className="flex flex-col rounded-lg border border-border bg-surface-2/40 p-3.5"
+                        >
+                          <div className="mb-1 flex items-center justify-between gap-2">
+                            <span className="text-[0.65rem] font-semibold uppercase tracking-wider text-accent">
+                              {t.category}
+                            </span>
+                            <span className="font-mono text-[0.65rem] text-subtle">{steps} steps</span>
+                          </div>
+                          <h4 className="text-sm font-semibold text-content">{t.name}</h4>
+                          <p className="mt-1 flex-1 text-xs leading-relaxed text-muted">{t.description}</p>
+                          <div className="mt-2 flex flex-wrap gap-1">
+                            {t.highlights.map((h) => (
+                              <span
+                                key={h}
+                                className="rounded bg-surface-3 px-1.5 py-0.5 text-[0.65rem] text-muted"
+                              >
+                                {h}
+                              </span>
+                            ))}
+                          </div>
+
+                          {/* Clear ERD impact breakdown */}
+                          <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-border/70 pt-2 text-[0.66rem]">
+                            {matchedEntities.length > 0 && (
+                              <span className="inline-flex items-center gap-1 rounded border border-success/35 bg-success/10 px-1.5 py-0.5 font-medium text-success">
+                                <Check size={10} aria-hidden="true" />
+                                Matches: {matchedEntities.join(', ')}
+                              </span>
+                            )}
+                            {addedEntities.length > 0 && (
+                              <span className="inline-flex items-center gap-1 rounded border border-accent/35 bg-accent/10 px-1.5 py-0.5 font-medium text-accent">
+                                <Plus size={10} aria-hidden="true" />
+                                Adds entities: {addedEntities.join(', ')}
+                              </span>
+                            )}
+                            {addedFields.length > 0 && (
+                              <span className="inline-flex items-center gap-1 rounded border border-warning/35 bg-warning/10 px-1.5 py-0.5 font-medium text-warning">
+                                <Database size={10} aria-hidden="true" />
+                                Adds fields: {addedFields.slice(0, 3).join(', ')}
+                                {addedFields.length > 3 ? ` +${addedFields.length - 3}` : ''}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="mt-3 flex items-center justify-end gap-1.5">
+                            {canMapToExisting && (
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm !px-2 !text-xs text-accent"
+                                aria-label={`Map entities for ${t.name}`}
+                                onClick={() => openMappingFor(t)}
+                              >
+                                <GitBranch size={12} aria-hidden="true" />
+                                Map entities
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              aria-label={`Use template ${t.name}`}
+                              onClick={() => {
+                                const r = applyTemplate(t);
+                                const extra = [
+                                  ...r.addedEntities.map((e) => `entity ${e}`),
+                                  ...r.addedFields,
+                                ].join(', ');
+                                showToast(
+                                  `Created "${t.name}"${extra ? `. Added to ERD: ${extra}` : ''}`,
+                                  'success',
+                                  5000,
+                                );
+                                setPanel(null);
+                                onClose();
+                              }}
+                            >
+                              Use <ArrowRight size={13} aria-hidden="true" />
+                            </button>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                </section>
+              </>
+            )}
           </div>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 };

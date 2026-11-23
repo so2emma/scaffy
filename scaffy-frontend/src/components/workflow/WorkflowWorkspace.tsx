@@ -17,7 +17,9 @@ import {
   AlertTriangle,
   ArrowRightLeft,
   ArrowUpRight,
+  Box,
   CheckCircle2,
+  ChevronRight,
   ChevronsLeft,
   ChevronsRight,
   Clock,
@@ -27,18 +29,21 @@ import {
   FlaskConical,
   GitCommit,
   Info,
+  Layers,
   LayoutGrid,
   Map as MapIcon,
   Maximize2,
   MoreVertical,
   Plus,
+  Power,
   Redo2,
+  RotateCcw,
   Search,
   Trash2,
   Undo2,
-  Workflow as WorkflowIcon,
 } from 'lucide-react';
-import type { Workflow } from '../../workflow/model';
+import type { CrudRole, ServiceDefinition, Workflow } from '../../workflow/model';
+import { ALL_CRUD_ROLES } from '../../workflow/defaultCrudService';
 import { CATEGORY_META, NODE_DEFS, getNodeDef, isTrigger } from '../../workflow/nodeDefs';
 import {
   NODE_H,
@@ -47,12 +52,14 @@ import {
   outgoing,
   triggerOf,
   validateProject,
+  type ErdEntity,
   type Issue,
   type WorkflowEntityUsage,
 } from '../../workflow/graph';
 import useWorkflowStore, {
   canConnect,
   collectStateMachines,
+  useActiveService,
   useActiveWorkflow,
   type AddStepTarget,
 } from '../../store/useWorkflowStore';
@@ -258,35 +265,112 @@ const ToolbarOverflowMenu: React.FC<{
   );
 };
 
-// ───────────────────────── Left rail ─────────────────────────
+// ───────────────────────── Left rail (Services tree + Step palette) ─────────────────────────
+
+function exposureBadge(op: Workflow): { text: string; tone: string } {
+  const exp = op.exposure;
+  if (exp?.kind === 'rest') {
+    const m = (exp.httpMethod ?? 'POST').toUpperCase();
+    if (m === 'GET') return { text: 'GET', tone: 'bg-success/15 text-success' };
+    if (m === 'POST') return { text: 'POST', tone: 'bg-accent/15 text-accent' };
+    if (m === 'PUT' || m === 'PATCH') return { text: m, tone: 'bg-warning/15 text-warning' };
+    if (m === 'DELETE') return { text: 'DEL', tone: 'bg-danger/15 text-danger' };
+    return { text: m, tone: 'bg-surface-3 text-muted' };
+  }
+  if (exp?.kind === 'internal') return { text: 'INT', tone: 'bg-surface-3 text-muted' };
+  if (exp?.kind === 'schedule') return { text: 'CRON', tone: 'bg-info/15 text-info' };
+  if (exp?.kind === 'webhook') return { text: 'HOOK', tone: 'bg-accent/15 text-accent' };
+  if (exp?.kind === 'entityEvent') return { text: 'EVT', tone: 'bg-warning/15 text-warning' };
+  const t = triggerOf(op);
+  if (t?.data.kind === 'trigger.schedule') return { text: 'CRON', tone: 'bg-info/15 text-info' };
+  if (t?.data.kind === 'trigger.webhook') return { text: 'HOOK', tone: 'bg-accent/15 text-accent' };
+  if (t?.data.kind === 'trigger.entity') return { text: 'EVT', tone: 'bg-warning/15 text-warning' };
+  return { text: 'POST', tone: 'bg-accent/15 text-accent' };
+}
+
+function sortOpsForService(ops: Workflow[]): Workflow[] {
+  const roleOrder = new Map<string, number>(ALL_CRUD_ROLES.map((r, idx) => [r, idx]));
+  return [...ops].sort((a, b) => {
+    const ra = a.crudRole ? (roleOrder.get(a.crudRole) ?? 99) : 100;
+    const rb = b.crudRole ? (roleOrder.get(b.crudRole) ?? 99) : 100;
+    if (ra !== rb) return ra - rb;
+    return a.createdAt.localeCompare(b.createdAt);
+  });
+}
 
 const LeftRail: React.FC<{
   issues: Map<string, Issue[]>;
-  onNew: () => void;
+  entities: ErdEntity[];
+  onNewOperation: (serviceId?: string, entityName?: string) => void;
+  onNewService: () => void;
   collapsed: boolean;
   setCollapsed: (v: boolean) => void;
-}> = ({ issues, onNew, collapsed, setCollapsed }) => {
+}> = ({ issues, entities, onNewOperation, onNewService, collapsed, setCollapsed }) => {
+  const services = useWorkflowStore((s) => s.services);
   const workflows = useWorkflowStore((s) => s.workflows);
   const activeId = useWorkflowStore((s) => s.activeId);
   const setActive = useWorkflowStore((s) => s.setActive);
   const duplicate = useWorkflowStore((s) => s.duplicateWorkflow);
   const remove = useWorkflowStore((s) => s.deleteWorkflow);
+  const deleteService = useWorkflowStore((s) => s.deleteService);
+  const enableEntityService = useWorkflowStore((s) => s.enableEntityService);
+  const restoreCrudOperation = useWorkflowStore((s) => s.restoreCrudOperation);
   const addStep = useWorkflowStore((s) => s.addStep);
   const setPanel = useWorkflowUi((s) => s.setPanel);
   const wf = useActiveWorkflow();
   const [filter, setFilter] = useState('');
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmDeleteOpId, setConfirmDeleteOpId] = useState<string | null>(null);
+  const [confirmServiceId, setConfirmServiceId] = useState<string | null>(null);
   const steps = NODE_DEFS.filter((d) => !isTrigger(d.kind));
+  const entityMap = useMemo(() => new Map(entities.map((e) => [e.name, e])), [entities]);
 
-  const visibleWorkflows = useMemo(() => {
-    const q = filter.trim().toLowerCase();
-    if (!q) return workflows;
-    return workflows.filter((w) => w.name.toLowerCase().includes(q));
-  }, [workflows, filter]);
+  const opsByService = useMemo(() => {
+    const map = new Map<string, Workflow[]>();
+    for (const op of workflows) {
+      const key = op.serviceId ?? '__unassigned__';
+      const list = map.get(key) ?? [];
+      list.push(op);
+      map.set(key, list);
+    }
+    for (const [k, list] of map.entries()) {
+      map.set(k, sortOpsForService(list));
+    }
+    return map;
+  }, [workflows]);
+
+  const q = filter.trim().toLowerCase();
+  const matchesFilter = (svc: ServiceDefinition, ops: Workflow[]) => {
+    if (!q) return true;
+    if (svc.name.toLowerCase().includes(q)) return true;
+    if (svc.entityName?.toLowerCase().includes(q)) return true;
+    if (svc.basePath?.toLowerCase().includes(q)) return true;
+    return ops.some(
+      (op) =>
+        op.name.toLowerCase().includes(q) ||
+        (op.methodName ?? '').toLowerCase().includes(q),
+    );
+  };
+
+  const entityServices = useMemo(
+    () =>
+      services
+        .filter((s) => s.kind === 'entity')
+        .filter((s) => matchesFilter(s, opsByService.get(s.id) ?? [])),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [services, opsByService, q],
+  );
+  const standaloneServices = useMemo(
+    () =>
+      services
+        .filter((s) => s.kind === 'standalone')
+        .filter((s) => matchesFilter(s, opsByService.get(s.id) ?? [])),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [services, opsByService, q],
+  );
 
   if (collapsed) {
     return (
-      <aside className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-border bg-surface py-2" aria-label="Workflows (collapsed)">
+      <aside className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-border bg-surface py-2" aria-label="Services (collapsed)">
         <button
           type="button"
           onClick={() => setCollapsed(false)}
@@ -298,10 +382,10 @@ const LeftRail: React.FC<{
         </button>
         <button
           type="button"
-          onClick={onNew}
+          onClick={() => onNewOperation()}
           className="rounded-md p-2 text-accent hover:bg-surface-hover"
-          title="New workflow"
-          aria-label="New workflow"
+          title="Add service method"
+          aria-label="Add service method"
         >
           <Plus size={16} aria-hidden="true" />
         </button>
@@ -329,12 +413,258 @@ const LeftRail: React.FC<{
     );
   }
 
+  const renderServiceGroup = (svc: ServiceDefinition) => {
+    const allOps = opsByService.get(svc.id) ?? [];
+    const visibleOps = q
+      ? allOps.filter(
+          (op) =>
+            svc.name.toLowerCase().includes(q) ||
+            op.name.toLowerCase().includes(q) ||
+            (op.methodName ?? '').toLowerCase().includes(q),
+        )
+      : allOps;
+    const deletedRoles = (svc.deletedCrudRoles ?? []).filter(
+      (r) => !allOps.some((op) => op.crudRole === r),
+    );
+    const boundEntity = svc.entityName ? entityMap.get(svc.entityName) : undefined;
+    const isConfirmingSvc = confirmServiceId === svc.id;
+
+    return (
+      <details
+        key={svc.id}
+        open={svc.enabled}
+        data-testid={`service-group-${svc.name}`}
+        className={`service-group rounded-md border border-transparent ${svc.enabled ? '' : 'opacity-70'}`}
+      >
+        <summary className="group/svc flex cursor-pointer select-none items-center justify-between gap-1 rounded-md px-1.5 py-1.5 hover:bg-surface-hover">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <ChevronRight size={13} className="service-chevron shrink-0 text-subtle" aria-hidden="true" />
+            {svc.kind === 'entity' ? (
+              <Database size={12} className="shrink-0 text-primary" aria-hidden="true" />
+            ) : (
+              <Box size={12} className="shrink-0 text-accent" aria-hidden="true" />
+            )}
+            <span className="truncate text-xs font-semibold text-content">{svc.name}</span>
+          </span>
+          <span className="flex shrink-0 items-center gap-1">
+            {!svc.enabled ? (
+              <span className="rounded bg-surface-3 px-1.5 py-0.5 text-[0.6rem] font-medium text-subtle">
+                Off
+              </span>
+            ) : (
+              <span className="rounded bg-surface-2 px-1 font-mono text-[0.62rem] text-muted">
+                {allOps.length}
+              </span>
+            )}
+          </span>
+        </summary>
+
+        <div className="space-y-1 pb-1.5 pl-3 pr-1 pt-0.5">
+          {/* Service base path + inline actions */}
+          <div className="flex items-center justify-between gap-1 px-1 text-[0.65rem] text-subtle">
+            <span className="truncate font-mono">{svc.basePath || 'internal'}</span>
+            {isConfirmingSvc ? (
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    deleteService(svc.id);
+                    setConfirmServiceId(null);
+                  }}
+                  className="rounded bg-danger px-1.5 py-0.5 text-[0.62rem] font-semibold text-white hover:bg-danger-hover"
+                >
+                  {svc.kind === 'entity' ? 'Disable' : 'Delete'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmServiceId(null)}
+                  className="rounded border border-border bg-surface px-1.5 py-0.5 text-[0.62rem] text-muted hover:text-content"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : svc.enabled ? (
+              <div className="flex shrink-0 items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => onNewOperation(svc.id, svc.entityName)}
+                  title={`Add method to ${svc.name}`}
+                  aria-label={`Add method to ${svc.name}`}
+                  className="rounded p-0.5 text-subtle hover:bg-surface-hover hover:text-accent"
+                >
+                  <Plus size={12} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmServiceId(svc.id)}
+                  title={
+                    svc.kind === 'entity'
+                      ? `Disable ${svc.name} (keeps Entity & Repository)`
+                      : `Delete ${svc.name}`
+                  }
+                  aria-label={svc.kind === 'entity' ? `Disable ${svc.name}` : `Delete ${svc.name}`}
+                  className="rounded p-0.5 text-subtle hover:bg-danger/10 hover:text-danger"
+                >
+                  {svc.kind === 'entity' ? (
+                    <Power size={11} aria-hidden="true" />
+                  ) : (
+                    <Trash2 size={11} aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            ) : (
+              boundEntity && (
+                <button
+                  type="button"
+                  onClick={() => enableEntityService(boundEntity)}
+                  className="rounded border border-primary/40 bg-primary/10 px-1.5 py-0.5 text-[0.62rem] font-semibold text-primary hover:bg-primary/20"
+                >
+                  Enable
+                </button>
+              )
+            )}
+          </div>
+
+          {!svc.enabled ? (
+            <p className="px-1 text-[0.66rem] text-muted">
+              Service &amp; Controller skipped (Entity &amp; Repository remain).
+            </p>
+          ) : (
+            <>
+              <ul className="space-y-0.5">
+                {visibleOps.map((op) => {
+                  const errs = (issues.get(op.id) || []).filter((i) => i.level === 'error').length;
+                  const on = op.id === activeId;
+                  const badge = exposureBadge(op);
+                  const displayName = op.methodName || op.name;
+                  return (
+                    <li key={op.id} className="group relative">
+                      <button
+                        type="button"
+                        data-testid={`service-op-${svc.name}-${displayName}`}
+                        onClick={() => {
+                          setActive(op.id);
+                          setPanel(null);
+                        }}
+                        aria-current={on ? 'true' : undefined}
+                        className={`flex w-full items-center gap-1.5 rounded-md px-1.5 py-1.5 pr-12 text-left transition-colors ${
+                          on ? 'bg-accent/12 text-accent' : 'text-content hover:bg-surface-hover'
+                        } ${op.enabled ? '' : 'opacity-55'}`}
+                      >
+                        <span
+                          className={`w-9 shrink-0 rounded px-1 py-0.5 text-center font-mono text-[0.58rem] font-bold ${badge.tone}`}
+                        >
+                          {badge.text}
+                        </span>
+                        <span className={`min-w-0 flex-1 truncate font-mono text-xs ${on ? 'font-semibold' : ''}`}>
+                          {displayName}
+                        </span>
+                        {op.crudRole && op.customized && (
+                          <span
+                            className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning"
+                            title="Customized CRUD flow"
+                            aria-label="Customized"
+                          />
+                        )}
+                        {errs > 0 && (
+                          <span
+                            className="h-1.5 w-1.5 shrink-0 rounded-full bg-danger"
+                            title={`${errs} problem(s)`}
+                            aria-label={`${errs} problems`}
+                          />
+                        )}
+                      </button>
+
+                      <div
+                        className={`absolute right-1 top-1 gap-0.5 ${
+                          confirmDeleteOpId === op.id ? 'flex' : 'hidden group-focus-within:flex group-hover:flex'
+                        }`}
+                      >
+                        {confirmDeleteOpId === op.id ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                remove(op.id);
+                                setConfirmDeleteOpId(null);
+                              }}
+                              className="rounded bg-danger px-1.5 py-0.5 text-[0.62rem] font-semibold text-white hover:bg-danger-hover"
+                              aria-label={`Confirm delete ${displayName}`}
+                            >
+                              Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteOpId(null)}
+                              className="rounded border border-border bg-surface px-1 py-0.5 text-[0.62rem] text-muted hover:text-content"
+                            >
+                              Cancel
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => duplicate(op.id)}
+                              className="rounded p-1 text-subtle hover:bg-surface-3 hover:text-content"
+                              title="Duplicate method"
+                              aria-label={`Duplicate ${displayName}`}
+                            >
+                              <Copy size={11} aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteOpId(op.id)}
+                              className="rounded p-1 text-subtle hover:bg-danger/10 hover:text-danger"
+                              title={`Delete ${displayName}`}
+                              aria-label={`Delete ${displayName}`}
+                            >
+                              <Trash2 size={11} aria-hidden="true" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+
+              {/* Restore chips for deleted standard CRUD operations */}
+              {deletedRoles.length > 0 && boundEntity && (
+                <div className="flex flex-wrap items-center gap-1 px-1 pt-1">
+                  <span className="text-[0.62rem] text-subtle">Restore:</span>
+                  {deletedRoles.map((role: CrudRole) => (
+                    <button
+                      key={role}
+                      type="button"
+                      data-testid={`restore-crud-${svc.name}-${role}`}
+                      onClick={() => restoreCrudOperation(svc.id, role, boundEntity)}
+                      className="rounded border border-dashed border-border-strong bg-surface-2 px-1.5 py-0.5 font-mono text-[0.6rem] text-muted hover:border-accent hover:text-accent"
+                    >
+                      + {role}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </details>
+    );
+  };
+
   return (
-    <aside className="flex w-56 shrink-0 flex-col border-r border-border bg-surface lg:w-64" aria-label="Workflows">
+    <aside className="flex w-60 shrink-0 flex-col border-r border-border bg-surface lg:w-68" aria-label="Services">
       <div className="flex items-center justify-between px-3 pb-2 pt-3">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-subtle">Workflows</h2>
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-subtle">Services</h2>
         <div className="flex gap-0.5">
-          <button type="button" onClick={onNew} className="btn btn-accent btn-sm !px-2 !py-1" aria-label="New workflow">
+          <button
+            type="button"
+            data-testid="new-service-or-op-btn"
+            onClick={() => onNewOperation()}
+            className="btn btn-accent btn-sm !px-2 !py-1"
+            aria-label="New service or method"
+          >
             <Plus size={13} aria-hidden="true" /> New
           </button>
           <button
@@ -349,7 +679,7 @@ const LeftRail: React.FC<{
         </div>
       </div>
 
-      {workflows.length >= 4 && (
+      {(services.length >= 2 || workflows.length >= 5) && (
         <div className="px-2 pb-1.5">
           <div className="relative flex items-center">
             <Search size={12} className="pointer-events-none absolute left-2.5 text-subtle" aria-hidden="true" />
@@ -357,100 +687,59 @@ const LeftRail: React.FC<{
               type="text"
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
-              placeholder="Filter workflows…"
-              aria-label="Filter workflows"
+              placeholder="Filter services or methods…"
+              aria-label="Filter services or methods"
               className="input !py-1 !pl-7 !text-xs"
             />
           </div>
         </div>
       )}
 
-      <ul className="scroll-thin max-h-[40%] space-y-0.5 overflow-y-auto px-2 pb-2">
-        {workflows.length === 0 && <li className="px-2 py-3 text-xs text-muted">No workflows yet.</li>}
-        {visibleWorkflows.map((w) => {
-          const errs = (issues.get(w.id) || []).filter((i) => i.level === 'error').length;
-          const t = triggerOf(w);
-          const on = w.id === activeId;
-          return (
-            <li key={w.id} className="group relative">
-              <button
-                type="button"
-                onClick={() => {
-                  setActive(w.id);
-                  setPanel(null);
-                }}
-                aria-current={on ? 'true' : undefined}
-                className={`w-full rounded-md px-2.5 py-2 pr-14 text-left transition-colors ${on ? 'bg-accent/10' : 'hover:bg-surface-hover'} ${w.enabled ? '' : 'opacity-60'}`}
-              >
-                <div className="flex items-center gap-1.5">
-                  <span
-                    aria-hidden="true"
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${!w.enabled ? 'bg-subtle' : errs ? 'bg-danger' : 'bg-success'}`}
-                    title={!w.enabled ? 'Disabled' : errs ? `${errs} problem(s)` : 'Ready'}
-                  />
-                  <span className={`truncate text-sm ${on ? 'font-semibold text-accent' : 'text-content'}`}>{w.name}</span>
-                </div>
-                <div className="truncate pl-3 text-[0.7rem] text-muted">{t ? getNodeDef(t.data.kind).summary(t.data.config) : 'No trigger'}</div>
-              </button>
-              <div
-                className={`absolute right-1 top-1.5 gap-0.5 ${
-                  confirmDeleteId === w.id ? 'flex' : 'hidden group-focus-within:flex group-hover:flex'
-                }`}
-              >
-                {confirmDeleteId === w.id ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        remove(w.id);
-                        setConfirmDeleteId(null);
-                      }}
-                      className="rounded bg-danger px-1.5 py-0.5 text-[0.65rem] font-semibold text-white hover:bg-danger-hover"
-                      aria-label={`Confirm delete ${w.name}`}
-                    >
-                      Delete
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(null)}
-                      className="rounded border border-border bg-surface px-1.5 py-0.5 text-[0.65rem] text-muted hover:text-content"
-                    >
-                      Cancel
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => duplicate(w.id)}
-                      className="rounded p-1 text-subtle hover:bg-surface-3 hover:text-content"
-                      title="Duplicate"
-                      aria-label={`Duplicate ${w.name}`}
-                    >
-                      <Copy size={12} aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(w.id)}
-                      className="rounded p-1 text-subtle hover:bg-danger/10 hover:text-danger"
-                      title="Delete"
-                      aria-label={`Delete ${w.name}`}
-                    >
-                      <Trash2 size={12} aria-hidden="true" />
-                    </button>
-                  </>
-                )}
-              </div>
-            </li>
-          );
-        })}
-      </ul>
+      <div className="scroll-thin max-h-[54%] space-y-3 overflow-y-auto px-2 pb-2">
+        {services.length === 0 && (
+          <p className="px-2 py-3 text-xs text-muted">
+            Add entities in the ERD Designer to auto-scaffold their CRUD services, or create a standalone Application Service.
+          </p>
+        )}
+
+        {entityServices.length > 0 && (
+          <section aria-label="Entity Services" className="space-y-1">
+            <div className="px-1.5 text-[0.62rem] font-semibold uppercase tracking-wider text-subtle">
+              Entity Services ({entityServices.length})
+            </div>
+            {entityServices.map(renderServiceGroup)}
+          </section>
+        )}
+
+        <section aria-label="Application Services" className="space-y-1">
+          <div className="flex items-center justify-between px-1.5">
+            <span className="text-[0.62rem] font-semibold uppercase tracking-wider text-subtle">
+              Application Services ({standaloneServices.length})
+            </span>
+            <button
+              type="button"
+              data-testid="new-standalone-service-btn"
+              onClick={onNewService}
+              className="rounded px-1 py-0.5 text-[0.62rem] font-medium text-accent hover:bg-surface-hover"
+            >
+              + Service
+            </button>
+          </div>
+          {standaloneServices.length === 0 ? (
+            <p className="px-1.5 text-[0.68rem] text-subtle">
+              Orchestration or cross-entity services (e.g. CheckoutService).
+            </p>
+          ) : (
+            standaloneServices.map(renderServiceGroup)
+          )}
+        </section>
+      </div>
 
       {wf && (
         <div className="flex min-h-0 flex-1 flex-col border-t border-border">
-          <div className="px-3 pb-1 pt-3">
+          <div className="px-3 pb-1 pt-2.5">
             <h2 className="text-xs font-semibold uppercase tracking-wider text-subtle">Add a step</h2>
-            <p className="text-[0.7rem] text-muted">Click to add after the selected step, or drag onto the canvas.</p>
+            <p className="text-[0.68rem] text-muted">Click to append after selected step, or drag onto canvas.</p>
           </div>
           <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-3">
             {(['data', 'logic', 'control', 'integration'] as const).map((cat) => (
@@ -473,9 +762,9 @@ const LeftRail: React.FC<{
                         }}
                         onClick={() => addStep(d.kind, appendTarget(wf)) && setPanel('step')}
                         title={d.description}
-                        className="flex w-full cursor-grab items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-content hover:bg-surface-hover active:cursor-grabbing"
+                        className="flex w-full cursor-grab items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-content hover:bg-surface-hover active:cursor-grabbing"
                       >
-                        <Icon size={14} style={{ color: CATEGORY_META[cat].color }} className="shrink-0" aria-hidden="true" />
+                        <Icon size={13} style={{ color: CATEGORY_META[cat].color }} className="shrink-0" aria-hidden="true" />
                         <span className="truncate">{d.label}</span>
                       </button>
                     );
@@ -750,9 +1039,11 @@ export const WorkflowWorkspace: React.FC = () => {
   const workflows = useWorkflowStore((s) => s.workflows);
   const projectStateMachines = useWorkflowStore((s) => s.stateMachines);
   const wf = useActiveWorkflow();
+  const activeService = useActiveService();
   const setActive = useWorkflowStore((s) => s.setActive);
   const rename = useWorkflowStore((s) => s.renameWorkflow);
   const setEnabled = useWorkflowStore((s) => s.setEnabled);
+  const resetOperationToDefault = useWorkflowStore((s) => s.resetOperationToDefault);
   const undo = useWorkflowStore((s) => s.undo);
   const redo = useWorkflowStore((s) => s.redo);
   const tidy = useWorkflowStore((s) => s.tidy);
@@ -767,8 +1058,14 @@ export const WorkflowWorkspace: React.FC = () => {
   const targetFramework = useDiagramStore((s) => s.targetFramework);
   const setTargetFramework = useDiagramStore((s) => s.setTargetFramework);
   const { showToast } = useToast();
-  const [dialog, setDialog] = useState(false);
-  const isDialogOpen = dialog || Boolean(pendingNewWorkflow);
+  const [dialogSeed, setDialogSeed] = useState<{
+    open: boolean;
+    serviceId?: string;
+    entity?: string;
+    mode?: 'operation' | 'service';
+  }>({ open: false });
+  const isDialogOpen = dialogSeed.open || Boolean(pendingNewWorkflow);
+  const [confirmReset, setConfirmReset] = useState(false);
   const isNarrowViewport = useSyncExternalStore(
     subscribeNarrowViewport,
     getNarrowViewportSnapshot,
@@ -886,9 +1183,21 @@ export const WorkflowWorkspace: React.FC = () => {
     setShowIssues(false);
   };
 
+  const activeBoundEntity = useMemo(
+    () => (activeService?.entityName ? entities.find((e) => e.name === activeService.entityName) : undefined),
+    [activeService, entities],
+  );
+
   return (
     <div className="flex h-full min-h-0 w-full" data-testid="workflow-workspace">
-      <LeftRail issues={issueMap} onNew={() => setDialog(true)} collapsed={collapsed} setCollapsed={setCollapsed} />
+      <LeftRail
+        issues={issueMap}
+        entities={entities}
+        onNewOperation={(serviceId, entity) => setDialogSeed({ open: true, serviceId, entity, mode: 'operation' })}
+        onNewService={() => setDialogSeed({ open: true, mode: 'service' })}
+        collapsed={collapsed}
+        setCollapsed={setCollapsed}
+      />
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-canvas">
         {targetFramework !== 'SPRING_BOOT' && (
@@ -901,8 +1210,8 @@ export const WorkflowWorkspace: React.FC = () => {
               <div className="flex min-w-0 items-center gap-2">
                 <Info size={14} className="shrink-0 text-warning" aria-hidden="true" />
                 <span className="min-w-0">
-                  Target framework is <strong>{currentFrameworkLabel}</strong>. You can design and simulate workflows
-                  here, while automated workflow code generation currently emits Java for{' '}
+                  Target framework is <strong>{currentFrameworkLabel}</strong>. You can design and simulate services
+                  here, while typed service code generation currently emits Java for{' '}
                   <strong>Spring Boot</strong>.
                 </span>
               </div>
@@ -930,10 +1239,10 @@ export const WorkflowWorkspace: React.FC = () => {
             </div>
             {showFrameworkPlan && (
               <p className="mt-1.5 border-t border-warning/25 pt-1.5 text-[0.7rem] text-muted">
-                Workflow graphs are stored in a framework-agnostic JSON IR (triggers, entity queries, conditions,
-                loops, HTTP/email, and state machines). The Spring Boot emitter compiles this IR into transactional
-                Java services, controllers, and runtime helpers; additional emitters (Express, FastAPI, NestJS) plug
-                into the same IR without changing your saved workflows.
+                Service operation flows are stored in a framework-agnostic JSON IR (method signatures, repository
+                queries, DTO mapping, state transitions, and service calls). The Spring Boot emitter compiles this IR
+                into typed Java Service, ServiceImpl, Controller, and Repository classes; Express, FastAPI, and NestJS
+                emitters plug into the same IR without changing your saved services.
               </p>
             )}
           </div>
@@ -942,15 +1251,20 @@ export const WorkflowWorkspace: React.FC = () => {
           <div className="flex h-full items-center justify-center p-6">
             <div className="max-w-md rounded-xl border border-border bg-surface p-8 text-center shadow-lg">
               <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-lg bg-accent/10 text-accent">
-                <WorkflowIcon size={24} aria-hidden="true" />
+                <Layers size={24} aria-hidden="true" />
               </div>
-              <h2 className="text-lg font-semibold text-content">Automate your app without code</h2>
+              <h2 className="text-lg font-semibold text-content">Visual Application Services</h2>
               <p className="mt-2 text-sm text-muted">
-                Workflows react to API calls, schedules, webhooks or record changes, and then look up data, branch, update records, call APIs and send emails. They are generated as Spring
-                Boot code with your project.
+                Every ERD entity automatically gets an editable CRUD service (<code className="font-mono text-xs">getAll</code>,{' '}
+                <code className="font-mono text-xs">getById</code>, <code className="font-mono text-xs">create</code>,{' '}
+                <code className="font-mono text-xs">update</code>, <code className="font-mono text-xs">delete</code>). Customize any method, delete endpoints you don&apos;t need, or create a standalone Application Service.
               </p>
-              <button type="button" onClick={() => setDialog(true)} className="btn btn-accent mt-5">
-                <Plus size={16} aria-hidden="true" /> Create a workflow
+              <button
+                type="button"
+                onClick={() => setDialogSeed({ open: true, mode: 'service' })}
+                className="btn btn-accent mt-5"
+              >
+                <Plus size={16} aria-hidden="true" /> Create Application Service
               </button>
             </div>
           </div>
@@ -962,21 +1276,64 @@ export const WorkflowWorkspace: React.FC = () => {
                 ref={topBarRef}
                 role="toolbar"
                 {...({ focusgroup: 'toolbar wrap' } as Record<string, string>)}
-                aria-label="Workflow toolbar"
+                aria-label="Service operation toolbar"
                 data-testid="workflow-toolbar"
                 className="@container z-20 flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-2.5"
               >
-                {/* Left cluster: name, enabled toggle, status, ERD entities */}
+                {/* Left cluster: service breadcrumb, method name, reset-default, enabled toggle, status, ERD entities */}
                 <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  {activeService && (
+                    <span
+                      data-testid="active-service-breadcrumb"
+                      className="hidden shrink-0 items-center gap-1 rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[0.7rem] font-medium text-muted @[420px]:inline-flex"
+                    >
+                      {activeService.name}
+                    </span>
+                  )}
                   <input
-                    aria-label="Workflow name"
+                    aria-label="Operation name"
                     value={wf.name}
                     onChange={(e) => rename(wf.id, e.target.value)}
-                    className="min-w-[5.5rem] max-w-[20rem] flex-1 rounded-md border border-transparent bg-transparent px-1.5 py-0.5 text-sm font-semibold text-content outline-none hover:border-border focus:border-border-focus"
+                    className="min-w-[5rem] max-w-[16rem] flex-1 rounded-md border border-transparent bg-transparent px-1.5 py-0.5 font-mono text-sm font-semibold text-content outline-none hover:border-border focus:border-border-focus"
                   />
+                  {wf.crudRole && wf.customized && activeBoundEntity && (
+                    confirmReset ? (
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            resetOperationToDefault(wf.id, activeBoundEntity);
+                            setConfirmReset(false);
+                            showToast(`Reset ${activeService?.name}.${wf.crudRole} to default CRUD`, 'info');
+                          }}
+                          className="rounded bg-warning px-1.5 py-0.5 text-[0.65rem] font-semibold text-white"
+                        >
+                          Confirm reset
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmReset(false)}
+                          className="rounded border border-border bg-surface px-1.5 py-0.5 text-[0.65rem] text-muted"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="reset-crud-default-btn"
+                        onClick={() => setConfirmReset(true)}
+                        title="Reset this CRUD operation back to its clean standard Spring Boot implementation"
+                        className="hidden shrink-0 items-center gap-1 rounded-md border border-warning/35 bg-warning/10 px-1.5 py-0.5 text-[0.68rem] font-medium text-warning hover:bg-warning/20 @[680px]:inline-flex"
+                      >
+                        <RotateCcw size={11} aria-hidden="true" />
+                        <span>Reset default</span>
+                      </button>
+                    )
+                  )}
                   <label
                     className="hidden shrink-0 cursor-pointer items-center gap-1 px-1 text-xs text-muted @[540px]:flex"
-                    title="Disabled workflows are not generated"
+                    title="Disabled methods are omitted from generated service & controller code"
                   >
                     <input
                       type="checkbox"
@@ -984,7 +1341,7 @@ export const WorkflowWorkspace: React.FC = () => {
                       onChange={(e) => setEnabled(wf.id, e.target.checked)}
                       className="h-3.5 w-3.5 accent-[var(--c-accent)]"
                     />
-                    <span className="hidden @[780px]:inline">Enabled</span>
+                    <span className="hidden @[860px]:inline">Enabled</span>
                   </label>
 
                   <span role="separator" aria-orientation="vertical" className="mx-0.5 hidden h-4 border-l border-border @[540px]:block" />
@@ -1208,12 +1565,18 @@ export const WorkflowWorkspace: React.FC = () => {
       <StepPicker />
       {isDialogOpen && (
         <NewWorkflowDialog
-          key={pendingNewWorkflow ? `prefill:${pendingNewWorkflow.entity ?? ''}:${pendingNewWorkflow.trigger ?? ''}` : 'manual'}
+          key={
+            pendingNewWorkflow
+              ? `pending:${pendingNewWorkflow.serviceId ?? ''}:${pendingNewWorkflow.entity ?? ''}:${pendingNewWorkflow.mode ?? ''}`
+              : `local:${dialogSeed.serviceId ?? ''}:${dialogSeed.entity ?? ''}:${dialogSeed.mode ?? ''}`
+          }
           open
-          initialEntity={pendingNewWorkflow?.entity}
+          initialEntity={pendingNewWorkflow?.entity ?? dialogSeed.entity}
+          initialServiceId={pendingNewWorkflow?.serviceId ?? dialogSeed.serviceId ?? activeService?.id}
+          initialMode={pendingNewWorkflow?.mode ?? dialogSeed.mode ?? 'operation'}
           initialTrigger={pendingNewWorkflow?.trigger}
           onClose={() => {
-            setDialog(false);
+            setDialogSeed({ open: false });
             if (pendingNewWorkflow) consumePendingNewWorkflow();
           }}
         />

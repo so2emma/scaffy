@@ -8,20 +8,18 @@ import {
   Copy,
   Crosshair,
   KeyRound,
+  Layers,
   Link2,
   Plus,
   Trash2,
-  Workflow as WorkflowIcon,
 } from 'lucide-react';
 import {
   useDiagramStore,
   Attribute,
   RelationshipConfig,
 } from '../store/useDiagramStore';
-import useWorkflowStore, { collectStateMachines } from '../store/useWorkflowStore';
-import { entitiesUsed } from '../workflow/simulate';
-import { triggerOf } from '../workflow/graph';
-import { getNodeDef } from '../workflow/nodeDefs';
+import useWorkflowStore from '../store/useWorkflowStore';
+import { erdEntitiesFromGraph } from '../workflow/codegen/download';
 import { useWorkflowUi } from './workflow/shared';
 import { ATTRIBUTE_TYPES } from './EntityNode';
 import { EnumValuesInput, NumericConstraintInput } from './EnumValuesInput';
@@ -52,10 +50,12 @@ export const EntityInspectorPanel: React.FC = () => {
   const addRelationship = useDiagramStore((state) => state.addRelationship);
   const setSelectedEdgeId = useDiagramStore((state) => state.setSelectedEdgeId);
   const setInspectorTab = useDiagramStore((state) => state.setInspectorTab);
+  const services = useWorkflowStore((state) => state.services);
   const workflows = useWorkflowStore((state) => state.workflows);
-  const projectStateMachines = useWorkflowStore((state) => state.stateMachines);
   const setActiveWorkflow = useWorkflowStore((state) => state.setActive);
+  const enableEntityService = useWorkflowStore((state) => state.enableEntityService);
   const openNewWorkflowForEntity = useWorkflowUi((state) => state.openNewWorkflowForEntity);
+  const openNewOperationForService = useWorkflowUi((state) => state.openNewOperationForService);
   const requestWorkflowTab = useWorkflowUi((state) => state.requestWorkflowTab);
 
   const [isAddRelOpen, setIsAddRelOpen] = useState(false);
@@ -86,9 +86,11 @@ export const EntityInspectorPanel: React.FC = () => {
   const { name, tableName, attributes } = node.data;
   const entityErrors = validationErrors.filter((e) => e.target === name);
   const connectedEdges = edges.filter((e) => e.source === node.id || e.target === node.id);
-  const sharedSMs = collectStateMachines(workflows, projectStateMachines);
-  const relatedWorkflows = name
-    ? workflows.filter((wf) => entitiesUsed(wf, sharedSMs).includes(name))
+  const entityService = name
+    ? services.find((svc) => svc.kind === 'entity' && svc.entityName === name)
+    : undefined;
+  const serviceOps = entityService
+    ? workflows.filter((wf) => wf.serviceId === entityService.id)
     : [];
 
   const handleAttrChange = (index: number, key: keyof Attribute, value: unknown) => {
@@ -603,52 +605,110 @@ export const EntityInspectorPanel: React.FC = () => {
         )}
       </section>
 
-      {/* Workflows referencing this entity + quick launcher */}
+      {/* Generated Service & Endpoints for this Entity */}
       <section className="flex flex-col gap-2.5 border-t border-border pt-4">
         <div className="flex items-center justify-between gap-2">
           <h4 className="section-label mb-0 flex items-center gap-1.5">
-            <WorkflowIcon size={13} aria-hidden="true" />
-            <span>Workflows ({relatedWorkflows.length})</span>
+            <Layers size={13} aria-hidden="true" />
+            <span>{entityService?.name || `${name || 'Entity'}Service`}</span>
           </h4>
+          {entityService && (
+            <span
+              className={`rounded-full border px-2 py-0.5 text-[0.62rem] font-semibold ${
+                entityService.enabled
+                  ? 'border-success/35 bg-success/10 text-success'
+                  : 'border-border bg-surface-2 text-subtle'
+              }`}
+            >
+              {entityService.enabled ? `${serviceOps.length} op${serviceOps.length === 1 ? '' : 's'}` : 'Disabled'}
+            </span>
+          )}
         </div>
 
-        {relatedWorkflows.length > 0 && (
-          <div className="flex flex-col gap-1.5">
-            {relatedWorkflows.map((wf) => {
-              const trig = triggerOf(wf);
-              return (
-                <button
-                  key={wf.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveWorkflow(wf.id);
-                    requestWorkflowTab();
-                  }}
-                  className="flex items-center justify-between gap-2 rounded-md border border-border bg-surface-2 px-2.5 py-2 text-left text-xs transition-colors hover:border-accent hover:bg-surface-hover"
-                >
-                  <div className="min-w-0">
-                    <div className="truncate font-medium text-content">{wf.name}</div>
-                    <div className="truncate text-[0.68rem] text-muted">
-                      {trig ? getNodeDef(trig.data.kind).summary(trig.data.config) : 'No trigger'}
-                    </div>
-                  </div>
-                  <ArrowUpRight size={13} className="shrink-0 text-accent" aria-hidden="true" />
-                </button>
-              );
-            })}
-          </div>
+        {entityService?.enabled && serviceOps.length > 0 && (
+          <>
+            {entityService.basePath && (
+              <div className="font-mono text-[0.68rem] text-muted">{entityService.basePath}</div>
+            )}
+            <div className="flex flex-wrap gap-1.5">
+              {serviceOps.map((op) => {
+                const exp = op.exposure;
+                const badge =
+                  exp?.kind === 'rest'
+                    ? exp.httpMethod ?? 'POST'
+                    : exp?.kind === 'internal'
+                      ? 'INT'
+                      : exp?.kind === 'schedule'
+                        ? 'CRON'
+                        : exp?.kind === 'webhook'
+                          ? 'HOOK'
+                          : 'EVT';
+                return (
+                  <button
+                    key={op.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveWorkflow(op.id);
+                      requestWorkflowTab();
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-border bg-surface-2 px-2 py-1 text-[0.68rem] font-medium text-content transition-colors hover:border-accent hover:bg-surface-hover"
+                    title={`Open ${entityService.name}.${op.methodName ?? op.name} in Services`}
+                  >
+                    <span className="font-mono text-[0.6rem] font-bold text-accent">{badge}</span>
+                    <span>{op.methodName ?? op.name}</span>
+                    {op.crudRole && op.customized && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-warning" title="Customized" aria-hidden="true" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </>
         )}
 
-        <button
-          type="button"
-          data-testid="erd-new-workflow-for-entity"
-          disabled={!name}
-          onClick={() => name && openNewWorkflowForEntity(name)}
-          className="btn btn-secondary btn-sm w-full justify-center"
-        >
-          <WorkflowIcon size={13} aria-hidden="true" />
-          <span>New workflow for {name || 'Entity'}</span>
-        </button>
+        {entityService && !entityService.enabled && (
+          <p className="rounded-md border border-dashed border-border bg-surface-2 px-2.5 py-2 text-xs text-muted">
+            Service &amp; Controller generation is disabled for <strong>{name}</strong> (Entity &amp; Repository remain generated).
+          </p>
+        )}
+
+        <div className="flex gap-1.5">
+          <button
+            type="button"
+            data-testid="erd-customize-service"
+            disabled={!name}
+            onClick={() => {
+              if (!name) return;
+              if (entityService?.enabled && serviceOps[0]) {
+                setActiveWorkflow(serviceOps[0].id);
+                requestWorkflowTab();
+              } else {
+                const erdEnt = erdEntitiesFromGraph(nodes, edges).find((e) => e.name === name);
+                if (erdEnt) enableEntityService(erdEnt);
+                requestWorkflowTab();
+              }
+            }}
+            className="btn btn-primary btn-sm flex-1 justify-center"
+          >
+            <span>{entityService?.enabled ? 'Customize Service' : 'Enable Service'}</span>
+            <ArrowUpRight size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            data-testid="erd-new-workflow-for-entity"
+            disabled={!name}
+            onClick={() => {
+              if (!name) return;
+              if (entityService) openNewOperationForService(entityService.id, name);
+              else openNewWorkflowForEntity(name);
+            }}
+            className="btn btn-secondary btn-sm"
+            title={`Add custom method to ${name || 'Entity'}Service`}
+          >
+            <Plus size={13} aria-hidden="true" />
+            <span>Method</span>
+          </button>
+        </div>
       </section>
     </div>
   );

@@ -327,6 +327,33 @@ dialog::backdrop {
   backdrop-filter: blur(4px);
 }
 
+/* Native <details> service-group accordion styling (modern-web-guidance: accordion) */
+details.service-group > summary {
+  list-style: none;
+}
+details.service-group > summary::-webkit-details-marker {
+  display: none;
+}
+details.service-group[open] > summary .service-chevron {
+  transform: rotate(90deg);
+}
+details.service-group::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+details.service-group:not([open])::details-content {
+  block-size: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  details.service-group > summary .service-chevron {
+    transition: transform 0.18s ease;
+  }
+  details.service-group::details-content {
+    transition: block-size 0.2s ease, content-visibility 0.2s ease allow-discrete;
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Viewport-aware anchored popovers (CSS Anchor Positioning + fallback)*/
 /* ------------------------------------------------------------------ */

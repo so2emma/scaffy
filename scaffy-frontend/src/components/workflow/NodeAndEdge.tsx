@@ -42,12 +42,35 @@ export const WorkflowNodeCard = memo(function WorkflowNodeCard({ id, data, selec
   const issues = useContext(IssuesContext).get(id) || [];
   const errors = issues.filter((i) => i.level === 'error');
   const highlight = useWorkflowStore((s) => s.highlight);
+  const services = useWorkflowStore((s) => s.services);
+  const allWorkflows = useWorkflowStore((s) => s.workflows);
   const wf = useActiveWorkflow();
   const openPicker = useWorkflowUi((s) => s.openPicker);
   const connectedHandles = new Set(wf?.edges.filter((e) => e.source === id).map((e) => e.sourceHandle));
   const visited = highlight?.visited.includes(id);
   const failed = highlight?.failedNodeId === id;
   const trigger = isTrigger(d.kind);
+
+  // Enrich card summary for service-native entry.method & service.call nodes
+  let cardSummary = def.summary(d.config);
+  let entryBadge: string | null = null;
+  if (d.kind === 'entry.method' && wf) {
+    const exp = wf.exposure;
+    if (exp?.kind === 'rest') entryBadge = exp.httpMethod ?? 'POST';
+    else if (exp?.kind === 'internal') entryBadge = 'INTERNAL';
+    else if (exp?.kind === 'schedule') entryBadge = 'CRON';
+    else if (exp?.kind === 'webhook') entryBadge = 'WEBHOOK';
+    else if (exp?.kind === 'entityEvent') entryBadge = 'EVENT';
+    const paramSig = (wf.params ?? []).map((p) => `${p.type} ${p.name}`).join(', ');
+    cardSummary = `${wf.methodName ?? wf.name}(${paramSig}) → ${wf.returnType ?? 'void'}`;
+  } else if (d.kind === 'service.call' && d.config.targetServiceId) {
+    const tgtSvc = services.find((s) => s.id === d.config.targetServiceId);
+    const tgtOp = allWorkflows.find((w) => w.id === d.config.targetOperationId);
+    if (tgtSvc && tgtOp) {
+      const argList = (d.config.callArgs ?? []).map((a) => a.value || a.name).join(', ');
+      cardSummary = `${tgtSvc.name}.${tgtOp.methodName ?? tgtOp.name}(${argList})${d.config.output ? ` → ${d.config.output}` : ''}`;
+    }
+  }
 
   const ring = failed
     ? 'border-danger ring-2 ring-danger/40'
@@ -79,13 +102,18 @@ export const WorkflowNodeCard = memo(function WorkflowNodeCard({ id, data, selec
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <span className="text-[0.62rem] font-semibold uppercase tracking-wider" style={{ color }}>
-              {trigger ? 'Trigger' : def.label}
+              {d.kind === 'entry.method' ? 'Service Entry' : trigger ? 'Trigger' : def.label}
             </span>
+            {entryBadge && (
+              <span className="rounded bg-accent/15 px-1 py-0.5 font-mono text-[0.58rem] font-bold text-accent">
+                {entryBadge}
+              </span>
+            )}
             {visited && !failed && <CheckCircle2 size={12} className="text-success" aria-label="Ran" />}
             {failed && <XCircle size={12} className="text-danger" aria-label="Failed" />}
           </div>
           <div className="truncate text-sm font-semibold text-content">{d.title}</div>
-          <div className="line-clamp-2 text-xs leading-snug text-muted">{def.summary(d.config)}</div>
+          <div className="line-clamp-2 text-xs leading-snug text-muted">{cardSummary}</div>
         </div>
         {issues.length > 0 && (
           <span

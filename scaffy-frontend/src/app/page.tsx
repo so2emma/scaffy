@@ -22,7 +22,7 @@ import { downloadProject, erdEntitiesFromGraph } from '../workflow/codegen/downl
 import { AVAILABLE_FRAMEWORKS } from '../components/FrameworkSelectorModal';
 import { useToast } from '../hooks/useToast';
 import { autoSaveCurrentProjectToCloud } from '../utils/cloudSave';
-import { Database, Sun, Moon, LogIn, Loader2, Workflow } from 'lucide-react';
+import { Database, Layers, Sun, Moon, LogIn, Loader2 } from 'lucide-react';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -68,9 +68,11 @@ function ScaffyAppContent() {
   // Code Preview Drawer state
   const [isCodePreviewOpen, setIsCodePreviewOpen] = useState(false);
 
-  // Workflow state
+  // Services workspace state
   const [activeTab, setActiveTab] = useState<'erd' | 'workflow'>('erd');
-  const workflowCount = useWorkflowStore((s) => s.workflows.length);
+  const activeServiceCount = useWorkflowStore(
+    (s) => s.services.filter((svc) => svc.enabled).length || s.workflows.length,
+  );
 
   useEffect(() => {
     useAuthStore.getState().checkAuth();
@@ -221,7 +223,7 @@ function ScaffyAppContent() {
         <nav className="flex shrink-0 items-center gap-0.5 rounded-lg border border-border bg-surface-2 p-1 sm:gap-1" aria-label="Designer">
           {([
             ['erd', 'ERD Designer', Database, 0],
-            ['workflow', 'Workflows', Workflow, workflowCount],
+            ['workflow', 'Services', Layers, activeServiceCount],
           ] as const).map(([id, label, Icon, count]) => (
             <button
               key={id}

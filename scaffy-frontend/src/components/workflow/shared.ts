@@ -78,6 +78,8 @@ export interface PickerAnchor {
 
 export interface PendingNewWorkflow {
   entity?: string;
+  serviceId?: string;
+  mode?: 'operation' | 'service';
   trigger?: NodeKind;
 }
 
@@ -87,11 +89,13 @@ interface UiState {
   picker: PickerAnchor | null;
   openPicker: (el: HTMLElement, target: AddStepTarget) => void;
   closePicker: () => void;
-  /** Cross-tab navigation requests (ERD <-> Workflows). */
+  /** Cross-tab navigation requests (ERD <-> Services). */
   requestedTab: 'erd' | 'workflow' | null;
   pendingNewWorkflow: PendingNewWorkflow | null;
   pendingEntityFocus: string | null;
   openNewWorkflowForEntity: (entityName: string) => void;
+  openNewOperationForService: (serviceId: string, entityName?: string) => void;
+  openNewStandaloneService: () => void;
   jumpToErdEntity: (entityName: string) => void;
   requestWorkflowTab: () => void;
   consumeRequestedTab: () => void;
@@ -122,7 +126,17 @@ export const useWorkflowUi = create<UiState>((set) => ({
   openNewWorkflowForEntity: (entityName) =>
     set({
       requestedTab: 'workflow',
-      pendingNewWorkflow: { entity: entityName, trigger: 'trigger.entity' },
+      pendingNewWorkflow: { entity: entityName, mode: 'operation' },
+    }),
+  openNewOperationForService: (serviceId, entityName) =>
+    set({
+      requestedTab: 'workflow',
+      pendingNewWorkflow: { serviceId, entity: entityName, mode: 'operation' },
+    }),
+  openNewStandaloneService: () =>
+    set({
+      requestedTab: 'workflow',
+      pendingNewWorkflow: { mode: 'service' },
     }),
   jumpToErdEntity: (entityName) =>
     set({

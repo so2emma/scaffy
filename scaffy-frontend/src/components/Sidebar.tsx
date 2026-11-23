@@ -122,7 +122,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const frameworkFeatures = FRAMEWORK_FEATURES[targetFramework] || [];
   const currentFramework = AVAILABLE_FRAMEWORKS.find((fw) => fw.id === targetFramework);
 
   const filteredNodes = useMemo(() => {
@@ -304,124 +303,296 @@ export const Sidebar: React.FC<SidebarProps> = ({
     useDiagramStore.getState().focusValidationTarget(firstTarget);
   };
 
+  const toggleableFeatures = useMemo(
+    () => (FRAMEWORK_FEATURES[targetFramework] || []).filter((feature) => !feature.managedByWorkflows),
+    [targetFramework],
+  );
+  const activeToggleableFeatures = useMemo(
+    () => toggleableFeatures.filter((f) => !!enabledFeatures[f.id]),
+    [toggleableFeatures, enabledFeatures],
+  );
+
   return (
     <aside
       aria-label="Project configuration"
-      className="scroll-thin flex h-full w-64 shrink-0 flex-col gap-5 overflow-y-auto border-r border-border bg-surface p-4 lg:w-72"
+      className="flex h-full w-64 shrink-0 flex-col overflow-hidden border-r border-border bg-surface lg:w-72"
     >
-      <div className="flex items-center gap-2 px-1">
-        <Database size={18} className="text-accent" aria-hidden="true" />
-        <h2 className="text-base font-semibold text-content">Project Config</h2>
-      </div>
+      <div className="scroll-thin flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3.5">
+        {/* Primary Quick Actions — always immediately visible above the fold */}
+        <section className="flex flex-col gap-2" aria-label="Quick actions">
+          <button
+            type="button"
+            className={`btn w-full justify-center font-semibold ${
+              nodes.length === 0 ? 'btn-accent shadow-sm' : 'btn-secondary'
+            }`}
+            onClick={() => addEntity()}
+          >
+            <Plus size={15} aria-hidden="true" />
+            <span>Add Entity Node</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary w-full justify-center !py-1.5 !text-xs"
+            onClick={onOpenTemplates}
+          >
+            <LayoutTemplate size={14} aria-hidden="true" />
+            <span>Start from Template</span>
+          </button>
+        </section>
 
-      {/* Basic config */}
-      <section className="flex flex-col gap-3.5">
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="sidebar-project-name" className="field-label">
-            Project Name
-          </label>
-          <input
-            id="sidebar-project-name"
-            type="text"
-            autoCorrect="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            className="input"
-            value={projectName}
-            onChange={(e) => setProjectName(e.target.value)}
-            placeholder="MyProject"
-          />
-        </div>
+        {/* Entities list — front and center above the fold */}
+        <section className="flex flex-col gap-2 border-t border-border pt-3.5">
+          <div className="flex items-center justify-between px-0.5">
+            <span className="section-label mb-0">Entities</span>
+            <span className="rounded-full bg-surface-2 px-2 py-0.5 font-mono text-[0.68rem] font-semibold text-muted">
+              {nodes.length}
+            </span>
+          </div>
 
-        {targetFramework === 'SPRING_BOOT' && (
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="sidebar-base-package" className="field-label">
-              Base Package
+          <button
+            type="button"
+            onClick={handleHealthClick}
+            disabled={errorCount === 0}
+            className={`flex flex-col gap-1 rounded-md px-1 py-0.5 text-left transition-colors ${
+              errorCount > 0 ? 'cursor-pointer hover:bg-surface-hover' : 'cursor-default'
+            }`}
+            title={errorCount > 0 ? 'Jump to first validation issue' : 'Schema is valid'}
+          >
+            <div className="flex items-center justify-between text-xs">
+              <span style={{ color: healthColor, fontWeight: 600 }} className="flex items-center gap-1">
+                {errorCount === 0 ? (
+                  <Check size={13} aria-hidden="true" />
+                ) : errorCount === 1 ? (
+                  <AlertTriangle size={13} aria-hidden="true" />
+                ) : (
+                  <X size={13} aria-hidden="true" />
+                )}
+                <span>
+                  {errorCount === 0
+                    ? 'No issues'
+                    : errorCount === 1
+                      ? '1 issue'
+                      : `${errorCount} issues`}
+                </span>
+              </span>
+              <span className="font-mono text-[0.68rem] text-muted">{healthPct}%</span>
+            </div>
+            <div className="h-1 w-full overflow-hidden rounded-full bg-surface-2">
+              <div
+                className="h-full rounded-full transition-all duration-300 ease-out"
+                style={{
+                  width: `${healthPct}%`,
+                  background: healthColor,
+                }}
+              />
+            </div>
+          </button>
+
+          {nodes.length > 4 && (
+            <search>
+              <div className="relative">
+                <Search
+                  size={13}
+                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-subtle"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  aria-label="Search entities"
+                  value={entitySearch}
+                  onChange={(e) => setEntitySearch(e.target.value)}
+                  placeholder="Jump to entity..."
+                  className="input !py-1.5 !pl-8 !text-xs"
+                />
+              </div>
+            </search>
+          )}
+
+          <div className="flex flex-col gap-1">
+            {nodes.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-border bg-surface-2 p-3 text-center text-xs text-muted">
+                No entities yet. Add one above or pick a template.
+              </div>
+            ) : filteredNodes.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-border bg-surface-2 p-3 text-center text-xs text-muted">
+                No match for &ldquo;{entitySearch}&rdquo;
+              </div>
+            ) : (
+              filteredNodes.map((node) => {
+                const isSelected = node.id === selectedNodeId;
+                const hasErr = errorTargets.has(node.data.name.toLowerCase());
+                return (
+                  <div
+                    key={node.id}
+                    className={`group flex w-full items-center gap-1 rounded-md border px-2 py-1.5 transition-colors ${
+                      isSelected
+                        ? 'border-accent bg-accent/10 text-content'
+                        : 'border-border bg-surface-2 text-content hover:border-accent/60 hover:bg-surface-hover'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => focusEntity(node.id, true)}
+                      title={`Select and center on ${node.data.name}`}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left text-sm focus-visible:outline-2 focus-visible:outline-accent"
+                    >
+                      <Database
+                        size={13}
+                        className={`shrink-0 ${hasErr ? 'text-danger' : 'text-accent'}`}
+                        aria-hidden="true"
+                      />
+                      <span
+                        className={`min-w-0 flex-1 truncate font-medium ${
+                          node.data.name ? '' : 'italic text-subtle'
+                        }`}
+                      >
+                        {node.data.name || 'Unnamed Entity'}
+                      </span>
+                      {hasErr && (
+                        <AlertTriangle
+                          size={12}
+                          className="shrink-0 text-danger"
+                          aria-label="Has validation error"
+                        />
+                      )}
+                      <span className="shrink-0 rounded bg-surface-3 px-1.5 py-0.5 font-mono text-[0.625rem] font-medium text-muted">
+                        {node.data.attributes.length}
+                      </span>
+                    </button>
+                    {node.data.name && (
+                      <button
+                        type="button"
+                        onClick={() => openNewWorkflowForEntity(node.data.name)}
+                        title={`Add method to ${node.data.name}Service`}
+                        aria-label={`Add method to ${node.data.name}Service`}
+                        className="shrink-0 rounded p-1 text-subtle opacity-60 transition-opacity hover:bg-surface-3 hover:text-accent group-hover:opacity-100 focus-visible:opacity-100"
+                      >
+                        <WorkflowIcon size={12} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </section>
+
+        {/* Project & Target Framework */}
+        <section className="flex flex-col gap-3 border-t border-border pt-3.5">
+          <span className="section-label mb-0">Project</span>
+
+          <div className="flex flex-col gap-1">
+            <label htmlFor="sidebar-project-name" className="field-label">
+              Project Name
             </label>
             <input
-              id="sidebar-base-package"
+              id="sidebar-project-name"
               type="text"
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
-              className="input font-mono !text-xs"
-              value={basePackage}
-              onChange={(e) => setBasePackage(e.target.value)}
-              placeholder="com.example.project"
+              className="input !py-1.5 !text-xs"
+              value={projectName}
+              onChange={(e) => setProjectName(e.target.value)}
+              placeholder="MyProject"
             />
           </div>
-        )}
 
-        <div className="flex flex-col gap-2">
-          <span className="field-label">Target Framework</span>
-
-          {currentFramework && (
-            <div
-              className="flex items-center gap-3 rounded-lg border p-2.5 transition-colors"
-              style={{
-                borderColor: currentFramework.color,
-                background: `color-mix(in srgb, ${currentFramework.color} 6%, var(--c-surface))`,
-              }}
-            >
-              <span
-                className="h-2.5 w-2.5 shrink-0 rounded-full"
-                style={{ background: currentFramework.color }}
+          {targetFramework === 'SPRING_BOOT' && (
+            <div className="flex flex-col gap-1">
+              <label htmlFor="sidebar-base-package" className="field-label">
+                Base Package
+              </label>
+              <input
+                id="sidebar-base-package"
+                type="text"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                className="input !py-1.5 font-mono !text-xs"
+                value={basePackage}
+                onChange={(e) => setBasePackage(e.target.value)}
+                placeholder="com.example.project"
               />
-              <div className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-sm font-semibold text-content">
-                  {currentFramework.displayName}
-                </span>
-                <span className="truncate text-xs text-muted">{currentFramework.description}</span>
-              </div>
-              <span
-                className="shrink-0 rounded px-1.5 py-0.5 text-[0.625rem] font-semibold uppercase tracking-wide"
-                style={{
-                  color: currentFramework.color,
-                  background: `color-mix(in srgb, ${currentFramework.color} 15%, transparent)`,
-                }}
-              >
-                {currentFramework.language}
-              </span>
             </div>
           )}
 
-          <button
-            type="button"
-            className="btn btn-secondary w-full justify-between"
-            onClick={() => setIsFrameworkModalOpen(true)}
-          >
-            <span>Change Framework</span>
-            <ChevronRight size={15} aria-hidden="true" />
-          </button>
-        </div>
-
-        {/* Generator features */}
-        <div className="border-t border-border pt-3.5">
-          <span className="section-label block">Generator Features</span>
-          <div className="flex flex-col gap-1">
-            {frameworkFeatures
-              .filter((feature) => !feature.managedByWorkflows)
-              .map((feature) => (
-                <label
-                  key={feature.id}
-                  className="group flex cursor-pointer items-start gap-2.5 rounded-md px-2 py-1.5 text-sm text-content transition-colors hover:bg-surface-hover"
-                  title={`Toggle ${feature.label}`}
+          {currentFramework && (
+            <div className="flex flex-col gap-1.5">
+              <span className="field-label">Target Framework</span>
+              <button
+                type="button"
+                onClick={() => setIsFrameworkModalOpen(true)}
+                aria-label="Change Framework"
+                title="Change target framework"
+                className="group flex w-full items-center gap-2.5 rounded-lg border p-2 text-left transition-colors hover:brightness-105 focus-visible:outline-2 focus-visible:outline-accent"
+                style={{
+                  borderColor: currentFramework.color,
+                  background: `color-mix(in srgb, ${currentFramework.color} 6%, var(--c-surface))`,
+                }}
+              >
+                <div className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate text-xs font-semibold text-content">
+                    {currentFramework.displayName}
+                  </span>
+                  <span className="truncate text-[0.68rem] text-muted">{currentFramework.description}</span>
+                </div>
+                <span
+                  className="shrink-0 rounded px-1.5 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wide"
+                  style={{
+                    color: currentFramework.color,
+                    background: `color-mix(in srgb, ${currentFramework.color} 15%, transparent)`,
+                  }}
                 >
-                  <input
-                    type="checkbox"
-                    checked={!!enabledFeatures[feature.id]}
-                    onChange={() => toggleFeature(feature.id)}
-                    className="mt-0.5 h-4 w-4 cursor-pointer rounded accent-accent"
-                  />
-                  <span className="transition-colors group-hover:text-accent">{feature.label}</span>
-                </label>
-              ))}
-          </div>
+                  {currentFramework.language}
+                </span>
+                <ChevronRight
+                  size={14}
+                  className="shrink-0 text-subtle transition-transform group-hover:translate-x-0.5 group-hover:text-content"
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
+          )}
+
+          {/* Collapsible Generator Features — keeps primary workspace uncluttered */}
+          {toggleableFeatures.length > 0 && (
+            <details className="service-group rounded-lg border border-border bg-surface-2/50">
+              <summary className="flex cursor-pointer select-none items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold text-content hover:bg-surface-hover">
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <ChevronRight size={13} className="service-chevron shrink-0 text-subtle" aria-hidden="true" />
+                  <span>Generator Features</span>
+                </span>
+                <span className="shrink-0 rounded bg-surface-3 px-1.5 py-0.5 font-mono text-[0.62rem] font-medium text-muted">
+                  {activeToggleableFeatures.length}/{toggleableFeatures.length}
+                </span>
+              </summary>
+              <div className="border-t border-border/70 px-1.5 py-1.5">
+                <div className="flex flex-col gap-0.5">
+                  {toggleableFeatures.map((feature) => (
+                    <label
+                      key={feature.id}
+                      className="group flex cursor-pointer items-start gap-2 rounded-md px-2 py-1.5 text-xs text-content transition-colors hover:bg-surface-hover"
+                      title={`Toggle ${feature.label}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={!!enabledFeatures[feature.id]}
+                        onChange={() => toggleFeature(feature.id)}
+                        className="mt-0.5 h-3.5 w-3.5 cursor-pointer rounded accent-accent"
+                      />
+                      <span className="transition-colors group-hover:text-accent">{feature.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </details>
+          )}
 
           {targetFramework === 'SPRING_BOOT' && (
             <div
               data-testid="sidebar-workflow-capabilities"
-              className="mt-2.5 rounded-lg border border-border bg-surface-2/70 p-2.5 text-xs"
+              className="rounded-lg border border-border bg-surface-2/60 p-2.5 text-xs"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 font-semibold text-content">
@@ -436,7 +607,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   }}
                   className="text-[0.68rem] font-medium text-accent hover:underline"
                 >
-                  Configure
+                  Open
                 </button>
               </div>
               <div className="mt-1.5 space-y-1 text-[0.7rem] text-muted">
@@ -498,248 +669,84 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
             </div>
           )}
-        </div>
-      </section>
+        </section>
 
-      {/* Canvas controls */}
-      <section className="flex flex-col gap-2 border-t border-border pt-3.5">
-        <span className="section-label mb-0.5">Canvas Controls</span>
-        <button type="button" className="btn btn-secondary w-full" onClick={onOpenTemplates}>
-          <LayoutTemplate size={15} aria-hidden="true" />
-          <span>Start from Template</span>
-        </button>
-        <button type="button" className="btn btn-secondary w-full" onClick={() => addEntity()}>
-          <Plus size={15} aria-hidden="true" />
-          <span>Add Entity Node</span>
-        </button>
-      </section>
-
-      {/* Diagram file */}
-      <section className="flex flex-col gap-2 border-t border-border pt-3.5">
-        <span className="section-label mb-0.5">Diagram File</span>
-        <div className="flex gap-2">
-          <button
-            type="button"
-            className="btn btn-secondary flex-1 !px-2.5 !text-xs"
-            onClick={handleExport}
-          >
-            <FileDown size={14} aria-hidden="true" />
-            <span>Export</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary flex-1 !px-2.5 !text-xs"
-            onClick={handleImport}
-          >
-            <Upload size={14} aria-hidden="true" />
-            <span>Import</span>
-          </button>
-        </div>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".json,.scaffy.json"
-          onChange={handleFileSelected}
-          className="hidden"
-        />
-      </section>
-
-      {/* Entities list (clickable to select & center on canvas) */}
-      <section className="flex flex-col gap-2.5 border-t border-border pt-3.5">
-        <div className="flex items-center justify-between px-1">
-          <span className="section-label mb-0">Entities</span>
-          <span className="rounded-full bg-surface-2 px-2 py-0.5 text-xs font-semibold text-muted">
-            {nodes.length}
-          </span>
-        </div>
-
-        <button
-          type="button"
-          onClick={handleHealthClick}
-          disabled={errorCount === 0}
-          className={`flex flex-col gap-1.5 rounded-md p-1 text-left transition-colors ${
-            errorCount > 0 ? 'cursor-pointer hover:bg-surface-hover' : 'cursor-default'
-          }`}
-          title={errorCount > 0 ? 'Jump to first validation issue' : 'Schema is valid'}
-        >
-          <div className="flex items-center justify-between text-xs">
-            <span style={{ color: healthColor, fontWeight: 600 }} className="flex items-center gap-1">
-              {errorCount === 0 ? (
-                <Check size={14} aria-hidden="true" />
-              ) : errorCount === 1 ? (
-                <AlertTriangle size={14} aria-hidden="true" />
-              ) : (
-                <X size={14} aria-hidden="true" />
-              )}
-              <span>
-                {errorCount === 0
-                  ? 'No issues'
-                  : errorCount === 1
-                    ? '1 issue'
-                    : `${errorCount} issues`}
-              </span>
-            </span>
-            <span className="text-muted">{healthPct}%</span>
+        {/* Diagram file */}
+        <section className="flex flex-col gap-1.5 border-t border-border pt-3">
+          <span className="section-label mb-0">Diagram File</span>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className="btn btn-secondary flex-1 !px-2 !py-1.5 !text-xs"
+              onClick={handleExport}
+            >
+              <FileDown size={13} aria-hidden="true" />
+              <span>Export</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary flex-1 !px-2 !py-1.5 !text-xs"
+              onClick={handleImport}
+            >
+              <Upload size={13} aria-hidden="true" />
+              <span>Import</span>
+            </button>
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
-            <div
-              className="h-full rounded-full transition-all duration-300 ease-out"
-              style={{
-                width: `${healthPct}%`,
-                background: healthColor,
-              }}
-            />
-          </div>
-        </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,.scaffy.json"
+            onChange={handleFileSelected}
+            className="hidden"
+          />
+        </section>
+      </div>
 
-        {nodes.length > 4 && (
-          <search>
-            <div className="relative">
-              <Search
-                size={13}
-                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-subtle"
-                aria-hidden="true"
-              />
-              <input
-                type="search"
-                aria-label="Search entities"
-                value={entitySearch}
-                onChange={(e) => setEntitySearch(e.target.value)}
-                placeholder="Jump to entity..."
-                className="input !py-1.5 !pl-8 !text-xs"
-              />
-            </div>
-          </search>
-        )}
-
-        <div className="flex flex-col gap-1">
-          {nodes.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-border bg-surface-2 p-3.5 text-center text-xs text-muted">
-              No entities yet. Add one or start from a template.
-            </div>
-          ) : filteredNodes.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-border bg-surface-2 p-3 text-center text-xs text-muted">
-              No match for &ldquo;{entitySearch}&rdquo;
-            </div>
-          ) : (
-            filteredNodes.map((node) => {
-              const isSelected = node.id === selectedNodeId;
-              const hasErr = errorTargets.has(node.data.name.toLowerCase());
-              return (
-                <div
-                  key={node.id}
-                  className={`group flex w-full items-center gap-1 rounded-md border px-2 py-1.5 transition-colors ${
-                    isSelected
-                      ? 'border-accent bg-accent/10 text-content'
-                      : 'border-border bg-surface-2 text-content hover:border-accent/60 hover:bg-surface-hover'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => focusEntity(node.id, true)}
-                    title={`Select and center on ${node.data.name}`}
-                    className="flex min-w-0 flex-1 items-center gap-2 text-left text-sm focus-visible:outline-2 focus-visible:outline-accent"
-                  >
-                    <Database
-                      size={13}
-                      className={`shrink-0 ${hasErr ? 'text-danger' : 'text-accent'}`}
-                      aria-hidden="true"
-                    />
-                    <span
-                      className={`min-w-0 flex-1 truncate font-medium ${
-                        node.data.name ? '' : 'italic text-subtle'
-                      }`}
-                    >
-                      {node.data.name || 'Unnamed Entity'}
-                    </span>
-                    {hasErr && (
-                      <AlertTriangle
-                        size={12}
-                        className="shrink-0 text-danger"
-                        aria-label="Has validation error"
-                      />
-                    )}
-                    <span className="shrink-0 rounded bg-surface-3 px-1.5 py-0.5 font-mono text-[0.625rem] font-medium text-muted">
-                      {node.data.attributes.length}
-                    </span>
-                  </button>
-                  {node.data.name && (
-                    <button
-                      type="button"
-                      onClick={() => openNewWorkflowForEntity(node.data.name)}
-                      title={`Add method to ${node.data.name}Service`}
-                      aria-label={`Add method to ${node.data.name}Service`}
-                      className="shrink-0 rounded p-1 text-subtle opacity-60 transition-opacity hover:bg-surface-3 hover:text-accent group-hover:opacity-100 focus-visible:opacity-100"
-                    >
-                      <WorkflowIcon size={12} aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-              );
-            })
-          )}
-        </div>
-      </section>
-
-      {/* Cloud Save & Generate */}
-      <section className="mt-auto flex flex-col gap-3 border-t border-border pt-4">
+      {/* Pinned Footer: Cloud Save + Generate Code always visible without scrolling */}
+      <div className="shrink-0 space-y-2 border-t border-border bg-surface p-3.5">
         {user ? (
-          <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={handleCloudSaveClick}
               disabled={isManualSaving}
-              className="btn btn-secondary w-full justify-center font-medium"
+              className="btn btn-secondary !px-2.5 !py-1.5 !text-xs font-medium"
             >
               {currentProjectId ? (
                 <>
-                  <Save size={15} aria-hidden="true" />
-                  <span>{isManualSaving ? 'Saving...' : 'Save Project'}</span>
+                  <Save size={13} aria-hidden="true" />
+                  <span>{isManualSaving ? 'Saving...' : 'Save'}</span>
                 </>
               ) : (
                 <>
-                  <Cloud size={15} aria-hidden="true" />
+                  <Cloud size={13} aria-hidden="true" />
                   <span>Save to Cloud</span>
                 </>
               )}
             </button>
-
-            <div className="flex items-center justify-center px-2">
+            <span className="truncate text-[0.7rem]">
               {currentProjectId ? (
                 isCloudSaved ? (
-                  <span className="flex items-center gap-1.5 text-xs font-medium text-success">
-                    <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                  <span className="font-medium text-success">
                     Saved{lastCloudSaveTime ? ` · ${timeAgo(lastCloudSaveTime)}` : ''}
                   </span>
                 ) : (
-                  <span className="flex items-center gap-1.5 text-xs font-medium text-warning">
-                    <span className="h-1.5 w-1.5 rounded-full bg-warning" />
-                    Unsaved changes
-                  </span>
+                  <span className="font-medium text-warning">Unsaved changes</span>
                 )
               ) : (
-                <span className="text-xs text-subtle">Not saved to cloud</span>
+                <span className="text-subtle">Local only</span>
               )}
-            </div>
+            </span>
           </div>
         ) : (
-          <div className="flex flex-col gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                showToast('Please sign in to save your project to the cloud.', 'info');
-                useAuthStore.getState().setIsAuthModalOpen(true);
-              }}
-              className="btn btn-secondary w-full justify-center font-medium"
-              title="Sign in to save project to cloud"
-            >
-              <Cloud size={15} aria-hidden="true" />
-              <span>Save to Cloud</span>
-            </button>
-            <div className="flex items-center justify-center px-2">
-              <span className="text-xs text-subtle">Sign in to enable cloud save</span>
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={() => useAuthStore.getState().setIsAuthModalOpen(true)}
+            className="flex w-full items-center justify-center gap-1.5 rounded-md py-1 text-[0.72rem] font-medium text-muted transition-colors hover:bg-surface-hover hover:text-content"
+          >
+            <Cloud size={13} aria-hidden="true" />
+            <span>Sign in for cloud save</span>
+          </button>
         )}
 
         <button
@@ -754,13 +761,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
               ? `Fix ${validationErrors.length} validation error${
                   validationErrors.length > 1 ? 's' : ''
                 } before generating`
-              : undefined
+              : nodes.length === 0
+                ? 'Add at least one entity to generate code'
+                : undefined
           }
         >
           <Download size={16} aria-hidden="true" />
           <span>{isGenerating ? 'Generating...' : 'Generate Code'}</span>
         </button>
-      </section>
+      </div>
 
       <FrameworkSelectorModal
         isOpen={isFrameworkModalOpen}

@@ -24,10 +24,17 @@ export function defaultServiceName(entityName: string): string {
   return clean.endsWith('Service') ? clean : `${clean}Service`;
 }
 
-/** Matches backend Controller.java.ftl `@RequestMapping("/api/${name?lower_case}s")`. */
+function pluralizeSegment(word: string): string {
+  if (!word) return 'items';
+  if (/(?:s|x|z|ch|sh)$/.test(word)) return `${word}es`;
+  if (/[^aeiou]y$/.test(word)) return `${word.slice(0, -1)}ies`;
+  return `${word}s`;
+}
+
+/** Builds clean REST base path for an entity service, e.g. Order -> /api/orders, Category -> /api/categories. */
 export function defaultBasePath(entityName: string): string {
   const clean = entityName.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '');
-  return `/api/${clean || 'items'}s`;
+  return `/api/${pluralizeSegment(clean || 'item')}`;
 }
 
 export function standaloneBasePath(serviceName: string): string {

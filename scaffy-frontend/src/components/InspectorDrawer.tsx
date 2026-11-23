@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Database, Link2, SlidersHorizontal, X } from 'lucide-react';
 import { useDiagramStore, InspectorTab } from '../store/useDiagramStore';
 import { EntityInspectorPanel } from './EntityInspectorPanel';
@@ -12,6 +12,11 @@ export const InspectorDrawer: React.FC = () => {
   const selectedEdgeId = useDiagramStore((state) => state.selectedEdgeId);
   const setInspectorOpen = useDiagramStore((state) => state.setInspectorOpen);
   const setInspectorTab = useDiagramStore((state) => state.setInspectorTab);
+  const bodyRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [selectedNodeId, selectedEdgeId, inspectorTab]);
 
   if (!inspectorOpen) return null;
 
@@ -79,7 +84,7 @@ export const InspectorDrawer: React.FC = () => {
       </div>
 
       {/* Tab Body */}
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-4">
+      <div ref={bodyRef} className="scroll-thin min-h-0 flex-1 overflow-y-auto p-4">
         {inspectorTab === 'entity' && <EntityInspectorPanel />}
         {inspectorTab === 'relationship' && <RelationshipPanel />}
         {inspectorTab === 'details' && <ERDDetailsPanel />}

@@ -25,7 +25,9 @@ import {
   Loader2,
   Map as MapIcon,
   Maximize2,
+  MoreHorizontal,
   PanelRight,
+  Plus,
   Redo2,
   Spline,
   Undo2,
@@ -104,6 +106,7 @@ export const Canvas: React.FC<CanvasProps> = ({
 }) => {
   const nodes = useDiagramStore((state) => state.nodes);
   const edges = useDiagramStore((state) => state.edges);
+  const addEntity = useDiagramStore((state) => state.addEntity);
   const onNodesChange = useDiagramStore((state) => state.onNodesChange);
   const onEdgesChange = useDiagramStore((state) => state.onEdgesChange);
   const onConnect = useDiagramStore((state) => state.onConnect);
@@ -138,9 +141,29 @@ export const Canvas: React.FC<CanvasProps> = ({
   const { getNodes, getNode, getZoom, fitView, setCenter } = useReactFlow();
   const [isExporting, setIsExporting] = useState(false);
   const [showMiniMap, setShowMiniMap] = useState(true);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
   const toolbarRef = useRef<HTMLDivElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
   const { showToast } = useToast();
+
+  useEffect(() => {
+    if (!showMoreMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setShowMoreMenu(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowMoreMenu(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [showMoreMenu]);
 
   // Roving-tabindex keyboard navigation fallback for role="toolbar" when native focusgroup is unsupported
   useEffect(() => {
@@ -338,16 +361,16 @@ export const Canvas: React.FC<CanvasProps> = ({
         {statusMessage}
       </p>
 
-      {/* Single-Row Docked Canvas Toolbar (uses CSS Container Queries so all controls fit cleanly even when the Inspector opens) */}
+      {/* Single-Row Docked Canvas Toolbar (zero horizontal scrollbar; secondary actions fold into More menu on narrow viewports) */}
       <div
         ref={toolbarRef}
         role="toolbar"
         aria-label="Diagram canvas toolbar"
         data-testid="canvas-toolbar"
         {...({ focusgroup: 'toolbar wrap' } as Record<string, string>)}
-        className="scroll-slim flex h-11 shrink-0 flex-nowrap items-center justify-between gap-1 overflow-x-auto border-b border-border bg-surface px-2"
+        className="relative z-20 flex h-11 shrink-0 flex-nowrap items-center justify-between gap-1 border-b border-border bg-surface px-2"
       >
-        <div className="flex shrink-0 flex-nowrap items-center gap-0.5 @[900px]:gap-1">
+        <div className="flex min-w-0 shrink flex-nowrap items-center gap-0.5 @[900px]:gap-1">
           {/* History */}
           <div role="group" aria-label="History" className="flex items-center gap-0.5">
             <ToolbarButton
@@ -384,15 +407,16 @@ export const Canvas: React.FC<CanvasProps> = ({
                 setStatusMessage('Auto-layout applied');
               }}
               disabled={nodes.length === 0}
+              ariaLabel="Layout"
               title="Auto-arrange entity nodes without overlaps"
             >
               <LayoutGrid size={14} aria-hidden="true" />
-              <span>Layout</span>
+              <span className="hidden @[520px]:inline">Layout</span>
             </ToolbarButton>
 
             {/* LR / TB Direction Segmented Control */}
             <div
-              className="flex items-center rounded-md border border-border bg-surface-2 p-0.5"
+              className="hidden items-center rounded-md border border-border bg-surface-2 p-0.5 @[680px]:flex"
               role="group"
               aria-label="Layout direction"
             >
@@ -444,12 +468,12 @@ export const Canvas: React.FC<CanvasProps> = ({
               ariaLabel="Fit View"
             >
               <Maximize2 size={14} aria-hidden="true" />
-              <span className="hidden @[1040px]:inline">Fit View</span>
+              <span className="hidden @[1080px]:inline">Fit View</span>
             </ToolbarButton>
 
             {/* Orthogonal / Curved Edge Toggle */}
             <div
-              className="flex items-center rounded-md border border-border bg-surface-2 p-0.5"
+              className="hidden items-center rounded-md border border-border bg-surface-2 p-0.5 @[820px]:flex"
               role="group"
               aria-label="Relationship line routing"
             >
@@ -468,7 +492,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                 }`}
               >
                 <GitCommitHorizontal size={12} aria-hidden="true" />
-                <span className="hidden @[960px]:inline">Orthogonal</span>
+                <span className="hidden @[980px]:inline">Orthogonal</span>
               </button>
               <button
                 type="button"
@@ -485,77 +509,207 @@ export const Canvas: React.FC<CanvasProps> = ({
                 }`}
               >
                 <Spline size={12} aria-hidden="true" />
-                <span className="hidden @[960px]:inline">Curved</span>
+                <span className="hidden @[980px]:inline">Curved</span>
               </button>
             </div>
 
-            <ToolbarButton
-              onClick={() => {
-                toggleCompactMode();
-                setStatusMessage(
-                  compactMode ? 'Expanded entity cards' : 'Switched to compact entity cards',
-                );
-              }}
-              pressed={compactMode}
-              title={
-                compactMode
-                  ? 'Switch to full inline-editing cards'
-                  : 'Switch to compact schema overview cards'
-              }
-            >
-              <ListCollapse size={14} aria-hidden="true" />
-              <span className="hidden @[1180px]:inline">Compact</span>
-            </ToolbarButton>
+            <div className="hidden items-center gap-0.5 @[900px]:flex">
+              <ToolbarButton
+                onClick={() => {
+                  toggleCompactMode();
+                  setStatusMessage(
+                    compactMode ? 'Expanded entity cards' : 'Switched to compact entity cards',
+                  );
+                }}
+                pressed={compactMode}
+                title={
+                  compactMode
+                    ? 'Switch to full inline-editing cards'
+                    : 'Switch to compact schema overview cards'
+                }
+              >
+                <ListCollapse size={14} aria-hidden="true" />
+                <span className="hidden @[1180px]:inline">Compact</span>
+              </ToolbarButton>
 
-            <ToolbarButton
-              onClick={() => {
-                setShowMiniMap((prev) => !prev);
-                setStatusMessage(showMiniMap ? 'Minimap hidden' : 'Minimap shown');
-              }}
-              pressed={showMiniMap}
-              ariaLabel="Toggle minimap"
-              title={showMiniMap ? 'Hide minimap' : 'Show minimap'}
-            >
-              <MapIcon size={14} aria-hidden="true" />
-            </ToolbarButton>
+              <ToolbarButton
+                onClick={() => {
+                  setShowMiniMap((prev) => !prev);
+                  setStatusMessage(showMiniMap ? 'Minimap hidden' : 'Minimap shown');
+                }}
+                pressed={showMiniMap}
+                ariaLabel="Toggle minimap"
+                title={showMiniMap ? 'Hide minimap' : 'Show minimap'}
+              >
+                <MapIcon size={14} aria-hidden="true" />
+              </ToolbarButton>
+            </div>
           </div>
 
-          {separator}
+          <span
+            role="separator"
+            aria-orientation="vertical"
+            className="mx-0.5 hidden h-4 w-0 shrink-0 border-l border-border @[760px]:block"
+          />
 
-          {/* Import / Export / Legend */}
-          <div role="group" aria-label="Import and export" className="flex items-center gap-0.5">
+          {/* Import / Export / Legend (inline on wide canvas; overflow menu below 900px) */}
+          <div role="group" aria-label="Import and export" className="hidden items-center gap-0.5 @[760px]:flex">
             <ToolbarButton
               onClick={onOpenImport}
               title="Import diagram JSON, SQL DDL, or backend folder"
             >
               <Upload size={14} aria-hidden="true" />
-              <span className="hidden @[860px]:inline">Import</span>
+              <span className="hidden @[920px]:inline">Import</span>
             </ToolbarButton>
+            <div className="hidden items-center gap-0.5 @[900px]:flex">
+              <ToolbarButton
+                onClick={() => handleExport('png')}
+                disabled={isExporting || nodes.length === 0}
+                title="Download Diagram as PNG"
+              >
+                {isExporting ? (
+                  <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <ImageIcon size={14} aria-hidden="true" />
+                )}
+                <span className="hidden @[1120px]:inline">PNG</span>
+              </ToolbarButton>
+              <ToolbarButton
+                onClick={() => handleExport('pdf')}
+                disabled={isExporting || nodes.length === 0}
+                title="Download Diagram as PDF"
+              >
+                {isExporting ? (
+                  <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <FileText size={14} aria-hidden="true" />
+                )}
+                <span className="hidden @[1120px]:inline">PDF</span>
+              </ToolbarButton>
+              <ErdLegendPopover />
+            </div>
+          </div>
+
+          {/* Overflow menu for secondary view & export controls when canvas width < 900px */}
+          <div ref={moreMenuRef} className="relative @[900px]:hidden">
             <ToolbarButton
-              onClick={() => handleExport('png')}
-              disabled={isExporting || nodes.length === 0}
-              title="Download Diagram as PNG"
+              onClick={() => setShowMoreMenu((v) => !v)}
+              pressed={showMoreMenu}
+              ariaLabel="More canvas tools"
+              title="View, import, and export options"
             >
-              {isExporting ? (
-                <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-              ) : (
-                <ImageIcon size={14} aria-hidden="true" />
-              )}
-              <span className="hidden @[1100px]:inline">PNG</span>
+              <MoreHorizontal size={15} aria-hidden="true" />
             </ToolbarButton>
-            <ToolbarButton
-              onClick={() => handleExport('pdf')}
-              disabled={isExporting || nodes.length === 0}
-              title="Download Diagram as PDF"
-            >
-              {isExporting ? (
-                <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-              ) : (
-                <FileText size={14} aria-hidden="true" />
-              )}
-              <span className="hidden @[1100px]:inline">PDF</span>
-            </ToolbarButton>
-            <ErdLegendPopover />
+            {showMoreMenu && (
+              <div
+                role="menu"
+                aria-label="More canvas tools"
+                className="absolute left-0 top-9 z-30 w-52 rounded-lg border border-border bg-surface p-1.5 shadow-xl"
+              >
+                <div className="px-2 py-1 text-[0.62rem] font-semibold uppercase tracking-wider text-subtle">
+                  View &amp; Routing
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setLayoutDirection(layoutDirection === 'LR' ? 'TB' : 'LR');
+                    setShowMoreMenu(false);
+                  }}
+                  className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs text-content hover:bg-surface-hover"
+                >
+                  <span className="flex items-center gap-2">
+                    <ArrowLeftRight size={13} aria-hidden="true" />
+                    Layout direction
+                  </span>
+                  <span className="font-mono text-[0.65rem] text-muted">{layoutDirection}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setEdgeRoutingStyle(edgeRoutingStyle === 'orthogonal' ? 'curved' : 'orthogonal');
+                    setShowMoreMenu(false);
+                  }}
+                  className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs text-content hover:bg-surface-hover"
+                >
+                  <span className="flex items-center gap-2">
+                    <Spline size={13} aria-hidden="true" />
+                    Edge routing
+                  </span>
+                  <span className="font-mono text-[0.65rem] capitalize text-muted">{edgeRoutingStyle}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    toggleCompactMode();
+                    setShowMoreMenu(false);
+                  }}
+                  className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs text-content hover:bg-surface-hover"
+                >
+                  <span className="flex items-center gap-2">
+                    <ListCollapse size={13} aria-hidden="true" />
+                    Compact cards
+                  </span>
+                  <span className="font-mono text-[0.65rem] text-muted">{compactMode ? 'ON' : 'OFF'}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowMiniMap((prev) => !prev);
+                    setShowMoreMenu(false);
+                  }}
+                  className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs text-content hover:bg-surface-hover"
+                >
+                  <span className="flex items-center gap-2">
+                    <MapIcon size={13} aria-hidden="true" />
+                    Minimap
+                  </span>
+                  <span className="font-mono text-[0.65rem] text-muted">{showMiniMap ? 'ON' : 'OFF'}</span>
+                </button>
+                <div role="separator" className="my-1 border-t border-border" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onOpenImport();
+                    setShowMoreMenu(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-content hover:bg-surface-hover"
+                >
+                  <Upload size={13} aria-hidden="true" />
+                  Import SQL / JSON
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={isExporting || nodes.length === 0}
+                  onClick={() => {
+                    handleExport('png');
+                    setShowMoreMenu(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-content hover:bg-surface-hover disabled:opacity-45"
+                >
+                  <ImageIcon size={13} aria-hidden="true" />
+                  Export PNG
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={isExporting || nodes.length === 0}
+                  onClick={() => {
+                    handleExport('pdf');
+                    setShowMoreMenu(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-content hover:bg-surface-hover disabled:opacity-45"
+                >
+                  <FileText size={13} aria-hidden="true" />
+                  Export PDF
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -609,6 +763,7 @@ export const Canvas: React.FC<CanvasProps> = ({
             animated: false,
             style: { strokeWidth: 2 },
           }}
+          onNodeClick={(_, node) => setSelectedNodeId(node.id, true)}
           onEdgeClick={handleEdgeClick}
           onPaneClick={handlePaneClick}
           onNodeDragStart={() => takeSnapshot()}
@@ -629,35 +784,55 @@ export const Canvas: React.FC<CanvasProps> = ({
             <MiniMap
               pannable
               zoomable
-              maskColor="color-mix(in srgb, var(--c-canvas) 60%, transparent)"
+              maskColor="color-mix(in srgb, var(--c-canvas) 65%, transparent)"
               style={{ background: 'var(--c-surface)', width: 148, height: 98 }}
-              nodeColor="var(--c-primary)"
+              nodeColor="var(--c-border-strong)"
+              nodeStrokeColor="var(--c-accent)"
+              nodeStrokeWidth={2}
             />
           )}
 
           {nodes.length === 0 && (
             <div className="pointer-events-none absolute left-1/2 top-1/2 z-[5] -translate-x-1/2 -translate-y-1/2 text-center">
-              <div className="pointer-events-auto rounded-xl border border-border bg-surface px-10 py-9 shadow-lg">
-                <div className="mb-4 flex justify-center">
-                  <div className="rounded-lg border border-border bg-surface-2 p-3.5">
-                    <LayoutTemplate size={36} className="text-accent" aria-hidden="true" />
+              <div className="pointer-events-auto rounded-xl border border-border bg-surface px-9 py-8 shadow-lg">
+                <div className="mb-3.5 flex justify-center">
+                  <div className="rounded-lg border border-border bg-surface-2 p-3">
+                    <LayoutTemplate size={32} className="text-accent" aria-hidden="true" />
                   </div>
                 </div>
                 <h3 className="mb-2 text-lg font-semibold text-content">
                   Start Building Your Schema
                 </h3>
                 <p className="mb-5 max-w-sm text-sm text-muted">
-                  Create entities from scratch, import SQL DDL, or load a pre-built domain template
-                  to begin designing.
+                  Create entities from scratch, load a pre-built domain template, or import SQL DDL
+                  to generate your backend and services.
                 </p>
-                <button
-                  type="button"
-                  className="btn btn-accent shadow-sm"
-                  onClick={onOpenTemplates}
-                >
-                  <LayoutTemplate size={16} aria-hidden="true" />
-                  <span>Browse Templates</span>
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    className="btn btn-accent shadow-sm"
+                    onClick={() => addEntity()}
+                  >
+                    <Plus size={15} aria-hidden="true" />
+                    <span>Add Entity</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={onOpenTemplates}
+                  >
+                    <LayoutTemplate size={15} aria-hidden="true" />
+                    <span>Browse Templates</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={onOpenImport}
+                  >
+                    <Upload size={14} aria-hidden="true" />
+                    <span>Import SQL</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}

@@ -4,6 +4,7 @@ import { useDiagramStore } from '../store/useDiagramStore';
 import useWorkflowStore, { collectStateMachines } from '../store/useWorkflowStore';
 import { buildDiagramPayloadWithServices } from '../workflow/codegen/serviceSpec';
 import { API_BASE, downloadProject } from '../workflow/codegen/download';
+import { useWorkflowUi } from './workflow/shared';
 import { useToast } from '../hooks/useToast';
 import {
   Terminal, RefreshCw, AlertTriangle, ChevronDown, ChevronUp,
@@ -14,6 +15,7 @@ import {
 
 interface CodePreviewDrawerProps {
   selectedEntityName: string | null;
+  onClose?: () => void;
 }
 
 interface MonacoEditorHandle {
@@ -442,7 +444,7 @@ const TreeItem: React.FC<TreeItemProps> = ({
   );
 };
 
-export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEntityName }) => {
+export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEntityName, onClose }) => {
   const getDiagramSchema = useDiagramStore((state) => state.getDiagramSchema);
   const theme = useDiagramStore((state) => state.theme);
   const nodes = useDiagramStore((state) => state.nodes);
@@ -1105,6 +1107,18 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
             <option value={600}>600px</option>
             <option value={800}>Full</option>
           </select>
+
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close preview"
+              title="Close Code Preview"
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-subtle transition-colors hover:bg-surface-3 hover:text-content"
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -1112,10 +1126,36 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
       {!isMinimized && (
         <div className="flex min-h-0 flex-1 flex-row overflow-hidden" data-code-preview-body>
           {error ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2.5 text-sm text-muted">
-              <AlertTriangle size={28} className="text-danger" />
-              <div className="text-sm font-semibold text-content">Scaffolding Error</div>
-              <pre className="max-w-[80%] whitespace-pre-wrap text-center text-xs opacity-70">{error}</pre>
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-center text-sm text-muted">
+              <AlertTriangle size={26} className="text-danger" aria-hidden="true" />
+              <div>
+                <div className="text-sm font-semibold text-content">Preview Unavailable</div>
+                <p className="mt-1 max-w-md text-xs text-muted">{error}</p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => fetchAllFiles()}
+                  className="btn btn-secondary btn-sm"
+                >
+                  <RefreshCw size={13} aria-hidden="true" />
+                  <span>Retry</span>
+                </button>
+                {targetFramework === 'SPRING_BOOT' && services.some((s) => s.enabled) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ui = useWorkflowUi.getState();
+                      ui.setPanel('code');
+                      ui.requestWorkflowTab();
+                    }}
+                    className="btn btn-accent btn-sm"
+                  >
+                    <WorkflowIcon size={13} aria-hidden="true" />
+                    <span>View Services Java locally</span>
+                  </button>
+                )}
+              </div>
             </div>
           ) : totalFileCount === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-2.5 text-sm text-muted">

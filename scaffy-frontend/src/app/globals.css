@@ -49,6 +49,7 @@
 }
 
 :root {
+  color-scheme: light;
   --f-sans: 'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --f-display: 'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --f-mono: 'JetBrains Mono', 'Fira Code', 'Consolas', ui-monospace, monospace;
@@ -85,6 +86,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   /* Dark theme - VSCode-inspired */
   --c-canvas: #1e1e1e;
   --c-surface: #252526;
@@ -478,8 +480,9 @@ details.service-group:not([open])::details-content {
 }
 
 .react-flow__minimap-node {
-  fill: var(--c-primary) !important;
-  stroke: var(--c-border-strong) !important;
+  fill: var(--c-border-strong) !important;
+  stroke: var(--c-accent) !important;
+  stroke-width: 1.5px !important;
 }
 
 /* Select element option colors (native dropdowns) */

@@ -712,6 +712,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
         id,
         type: 'entityNode',
         position,
+        selected: true,
         data: {
           name: uniqueName,
           tableName: '',
@@ -728,7 +729,14 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
           ],
         },
       };
-      set((prev) => ({ nodes: [...prev.nodes, newEntity] }));
+      set((prev) => ({
+        nodes: [...prev.nodes.map((n) => ({ ...n, selected: false })), newEntity],
+        selectedNodeId: id,
+        selectedEdgeId: null,
+        inspectorOpen: true,
+        inspectorTab: 'entity',
+        focusRequest: { nodeId: id, nonce: Date.now() },
+      }));
       syncServicesWithCurrentErd();
     },
 
@@ -786,9 +794,13 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
       }));
       const nextTrimmed = name.trim();
       if (nextTrimmed && prevNonEmpty && prevNonEmpty !== nextTrimmed) {
-        const updated = useWorkflowStore.getState().syncEntityRename(prevNonEmpty, nextTrimmed);
+        const wfState = useWorkflowStore.getState();
+        const hadCustomLogic =
+          wfState.workflows.some((w) => w.customized || !w.crudRole) ||
+          wfState.stateMachines.some((sm) => sm.entity === prevNonEmpty);
+        const updated = wfState.syncEntityRename(prevNonEmpty, nextTrimmed);
         syncedEntityNameByNode.set(nodeId, nextTrimmed);
-        if (updated > 0) {
+        if (updated > 0 && hadCustomLogic) {
           pendingSyncSummary = {
             label: nextTrimmed,
             count: (pendingSyncSummary?.label === nextTrimmed ? pendingSyncSummary.count : 0) + updated,

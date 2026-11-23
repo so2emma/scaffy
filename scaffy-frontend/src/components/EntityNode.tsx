@@ -327,11 +327,11 @@ export const EntityNode: React.FC<NodeProps> = ({ id, selected }) => {
 
           {/* Attributes CSS Grid */}
           <div className="px-3 py-2.5">
-            <div className="grid grid-cols-[minmax(0,1fr)_116px_auto_auto] items-center gap-1.5 px-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-subtle">
+            <div className="grid grid-cols-[minmax(0,1fr)_94px_auto_auto] items-center gap-1 px-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-subtle">
               <span>Field</span>
               <span>Type</span>
-              <span className="text-right">Constraints</span>
-              <span className="w-[42px]" aria-hidden="true" />
+              <span className="text-right">Flags</span>
+              <span className="w-[38px]" aria-hidden="true" />
             </div>
 
             <div className="divide-y divide-border/70">
@@ -347,7 +347,7 @@ export const EntityNode: React.FC<NodeProps> = ({ id, selected }) => {
 
                 return (
                   <div key={attrKey} className="py-1">
-                    <div className="grid grid-cols-[minmax(0,1fr)_116px_auto_auto] items-center gap-1.5">
+                    <div className="grid grid-cols-[minmax(0,1fr)_94px_auto_auto] items-center gap-1">
                       {/* Field Name */}
                       <div className="flex min-w-0 items-center gap-1">
                         {attr.primaryKey && (
@@ -363,7 +363,7 @@ export const EntityNode: React.FC<NodeProps> = ({ id, selected }) => {
                           autoCorrect="off"
                           autoCapitalize="none"
                           spellCheck={false}
-                          className="nodrag nopan min-w-0 w-full rounded border border-transparent bg-transparent px-1.5 py-1 font-mono text-xs text-content outline-none transition-colors hover:bg-surface-hover focus:border-accent focus:bg-surface-2"
+                          className="nodrag nopan min-w-0 w-full rounded border border-transparent bg-transparent px-1 py-1 font-mono text-xs text-content outline-none transition-colors hover:bg-surface-hover focus:border-accent focus:bg-surface-2"
                           value={attr.name}
                           onChange={(e) => handleAttributeChange(index, 'name', e.target.value)}
                           onBlur={() => commitEditSession()}
@@ -374,7 +374,7 @@ export const EntityNode: React.FC<NodeProps> = ({ id, selected }) => {
                       {/* Data Type */}
                       <select
                         aria-label={`Attribute ${attr.name || index + 1} type`}
-                        className="nodrag nopan select w-[116px] !px-1.5 !py-1 font-mono !text-[11px] text-content"
+                        className="nodrag nopan select w-[94px] !px-1.5 !py-1 font-mono !text-[11px] text-content"
                         value={attr.type}
                         onChange={(e) => {
                           handleAttributeChange(index, 'type', e.target.value);

@@ -209,13 +209,13 @@ function ScaffyAppContent() {
             v1.0
           </span>
           <span
-            className="ml-0.5 hidden shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium lg:inline-flex"
+            className="ml-0.5 hidden shrink-0 items-center rounded-md border px-2 py-0.5 text-xs font-medium lg:inline-flex"
             style={{
-              background: `color-mix(in srgb, ${frameworkColor} 12%, transparent)`,
+              borderColor: `color-mix(in srgb, ${frameworkColor} 30%, transparent)`,
+              background: `color-mix(in srgb, ${frameworkColor} 10%, transparent)`,
               color: frameworkColor,
             }}
           >
-            <span className="h-1.5 w-1.5 rounded-full" style={{ background: frameworkColor }} />
             {frameworkLabel(targetFramework)}
           </span>
         </div>
@@ -297,7 +297,12 @@ function ScaffyAppContent() {
                 </div>
                 <InspectorDrawer />
               </div>
-              {isCodePreviewOpen && <CodePreviewDrawer selectedEntityName={selectedEntityName} />}
+              {isCodePreviewOpen && (
+                <CodePreviewDrawer
+                  selectedEntityName={selectedEntityName}
+                  onClose={() => setIsCodePreviewOpen(false)}
+                />
+              )}
             </main>
           </ReactFlowProvider>
         ) : (

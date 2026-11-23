@@ -118,9 +118,44 @@ const BUILTINS: ScopeVar[] = [
   { name: 'now-1d', description: '24 hours ago (also now-7d, now+2h, now-15m…)', shape: 'builtin' },
 ];
 
-function varsProducedBy(node: WFNode): ScopeVar[] {
+function varsProducedBy(
+  node: WFNode,
+  wf?: Pick<Workflow, 'params' | 'exposure'>,
+  entityNames?: Set<string>,
+): ScopeVar[] {
   const c = node.data.config;
   switch (node.data.kind) {
+    case 'entry.method': {
+      const out: ScopeVar[] = [];
+      for (const p of wf?.params ?? []) {
+        if (!p.name) continue;
+        const dtoEntity = p.type.endsWith('RequestDto') ? p.type.slice(0, -'RequestDto'.length) : undefined;
+        const matchedEntity =
+          dtoEntity && (!entityNames || entityNames.has(dtoEntity))
+            ? dtoEntity
+            : entityNames?.has(p.type)
+              ? p.type
+              : undefined;
+        out.push({
+          name: p.name,
+          description: `${p.type}${p.source ? ` (${p.source})` : ''}`,
+          entity: matchedEntity,
+          shape: matchedEntity ? 'record' : p.type === 'Pageable' ? 'object' : 'value',
+        });
+      }
+      if (wf?.exposure?.kind === 'entityEvent' && wf.exposure.eventEntity && !out.some((v) => v.name === 'record')) {
+        out.push({
+          name: 'record',
+          description: `The ${wf.exposure.eventEntity} that was ${wf.exposure.eventType || 'created'}`,
+          entity: wf.exposure.eventEntity,
+          shape: 'record',
+        });
+      }
+      if (wf?.exposure?.kind === 'webhook' && out.length === 0) {
+        out.push({ name: 'input', description: 'Webhook JSON payload', shape: 'object' });
+      }
+      return out;
+    }
     case 'trigger.manual':
     case 'trigger.webhook':
       return [{ name: 'input', description: 'Request JSON body', shape: 'object' }];
@@ -128,10 +163,28 @@ function varsProducedBy(node: WFNode): ScopeVar[] {
       return [{ name: 'record', description: `The ${c.entity || 'record'} that was ${c.event || 'created'}`, entity: c.entity, shape: 'record' }];
     case 'data.find':
       return c.output
-        ? [{ name: c.output, description: c.mode === 'list' ? `List of ${c.entity || 'records'}` : `A ${c.entity || 'record'} (or empty)`, entity: c.entity, shape: c.mode === 'list' ? 'list' : 'record' }]
+        ? [
+            {
+              name: c.output,
+              description:
+                c.mode === 'page'
+                  ? `Page of ${c.entity || 'records'}`
+                  : c.mode === 'list'
+                    ? `List of ${c.entity || 'records'}`
+                    : `A ${c.entity || 'record'}${c.orThrowNotFound ? '' : ' (or empty)'}`,
+              entity: c.entity,
+              shape: c.mode === 'list' || c.mode === 'page' ? 'list' : 'record',
+            },
+          ]
         : [];
     case 'data.create':
-      return c.output ? [{ name: c.output, description: `The new ${c.entity || 'record'}`, entity: c.entity, shape: 'record' }] : [];
+    case 'data.save':
+    case 'map.toEntity':
+      return c.output ? [{ name: c.output, description: `${c.entity || 'Record'} entity`, entity: c.entity, shape: 'record' }] : [];
+    case 'map.toDto':
+      return c.output ? [{ name: c.output, description: `${c.entity || 'Entity'}ResponseDto`, shape: 'object' }] : [];
+    case 'service.call':
+      return c.output ? [{ name: c.output, description: 'Service call return value', shape: 'value' }] : [];
     case 'logic.set':
       return (c.assignments || []).filter((a) => a.name).map((a) => ({ name: a.name, description: 'Variable', shape: 'value' as const }));
     case 'logic.math':
@@ -149,12 +202,13 @@ function varsProducedBy(node: WFNode): ScopeVar[] {
  * plus loop item variables when the node is inside a "For each" branch.
  */
 export function scopeFor(
-  wf: Pick<Workflow, 'nodes' | 'edges'>,
+  wf: Pick<Workflow, 'nodes' | 'edges' | 'params' | 'exposure'>,
   nodeId: string,
   entities: ErdEntity[] = [],
 ): ScopeVar[] {
   const byId = new Map(wf.nodes.map((n) => [n.id, n]));
   const entityMap = new Map(entities.map((e) => [e.name, e]));
+  const entityNames = new Set(entities.map((e) => e.name));
   const ancestors = new Set<string>();
   const stack = wf.edges.filter((e) => e.target === nodeId).map((e) => e.source);
   while (stack.length) {
@@ -167,7 +221,7 @@ export function scopeFor(
   // Deterministic order: trigger first, then by y position.
   const ordered = [...ancestors].map((id) => byId.get(id)!).filter(Boolean).sort((a, b) => a.position.y - b.position.y);
   for (const n of ordered) {
-    for (const v of varsProducedBy(n)) vars.set(v.name, v);
+    for (const v of varsProducedBy(n, wf, entityNames)) vars.set(v.name, v);
     if (n.data.kind === 'control.forEach' && n.data.config.itemVar) {
       const eachTarget = outgoing(wf.edges, n.id, 'each')[0]?.target;
       if (eachTarget && (eachTarget === nodeId || reaches(wf.edges, eachTarget, nodeId))) {
@@ -217,12 +271,13 @@ const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 function templatesIn(c: NodeConfig): string[] {
   const out: string[] = [];
   const push = (v?: string) => v && out.push(v);
-  ['id', 'target', 'left', 'right', 'source', 'list', 'message', 'result', 'url', 'body', 'to', 'subject'].forEach((k) =>
+  ['id', 'target', 'dtoVar', 'returnExpr', 'left', 'right', 'source', 'list', 'message', 'result', 'url', 'body', 'to', 'subject'].forEach((k) =>
     push((c as Record<string, string | undefined>)[k]),
   );
   c.filters?.forEach((f) => push(f.value));
   c.fields?.forEach((f) => push(f.value));
   c.assignments?.forEach((f) => push(f.value));
+  c.callArgs?.forEach((a) => push(a.value));
   c.conditions?.forEach((f) => {
     push(f.left);
     push(f.right);
@@ -471,19 +526,58 @@ export function validateProject(
 ): Map<string, Issue[]> {
   const result = new Map<string, Issue[]>();
   const seenPaths = new Map<string, string>();
+  const seenServiceMethods = new Map<string, string>();
   const names = new Map<string, string>();
   for (const wf of workflows) {
     const issues = validateWorkflow(wf, entities, sharedStateMachines);
     const t = triggerOf(wf);
-    const key = t && (t.data.kind === 'trigger.manual' ? 'm:' + t.data.config.path : t.data.kind === 'trigger.webhook' ? 'w:' + t.data.config.path : null);
-    if (t && key && wf.enabled) {
-      if (seenPaths.has(key)) issues.push({ nodeId: t.id, level: 'error', message: `Path is already used by "${seenPaths.get(key)}"` });
-      else seenPaths.set(key, wf.name);
-    }
-    const cls = javaClassName(wf.name);
-    if (wf.enabled) {
-      if (names.has(cls)) issues.push({ nodeId: null, level: 'error', message: `Name clashes with "${names.get(cls)}" in generated code` });
-      else names.set(cls, wf.name);
+    if (wf.serviceId && wf.methodName) {
+      if (wf.enabled) {
+        const mKey = `${wf.serviceId}:${wf.methodName}`;
+        if (seenServiceMethods.has(mKey)) {
+          issues.push({
+            nodeId: null,
+            level: 'error',
+            message: `Method "${wf.methodName}" clashes with "${seenServiceMethods.get(mKey)}" in the same service`,
+          });
+        } else {
+          seenServiceMethods.set(mKey, wf.name);
+        }
+        if (wf.exposure?.kind === 'rest') {
+          const rKey = `rest:${wf.serviceId}:${wf.exposure.httpMethod ?? 'POST'}:${wf.exposure.subPath ?? ''}`;
+          if (seenPaths.has(rKey)) {
+            issues.push({
+              nodeId: t?.id ?? null,
+              level: 'error',
+              message: `Route ${wf.exposure.httpMethod ?? 'POST'} ${wf.exposure.subPath || '/'} clashes with "${seenPaths.get(rKey)}"`,
+            });
+          } else {
+            seenPaths.set(rKey, wf.name);
+          }
+        } else if (wf.exposure?.kind === 'webhook' && wf.exposure.webhookPath) {
+          const wKey = `w:${wf.exposure.webhookPath}`;
+          if (seenPaths.has(wKey)) {
+            issues.push({
+              nodeId: t?.id ?? null,
+              level: 'error',
+              message: `Webhook path is already used by "${seenPaths.get(wKey)}"`,
+            });
+          } else {
+            seenPaths.set(wKey, wf.name);
+          }
+        }
+      }
+    } else {
+      const key = t && (t.data.kind === 'trigger.manual' ? 'm:' + t.data.config.path : t.data.kind === 'trigger.webhook' ? 'w:' + t.data.config.path : null);
+      if (t && key && wf.enabled) {
+        if (seenPaths.has(key)) issues.push({ nodeId: t.id, level: 'error', message: `Path is already used by "${seenPaths.get(key)}"` });
+        else seenPaths.set(key, wf.name);
+      }
+      const cls = javaClassName(wf.name);
+      if (wf.enabled) {
+        if (names.has(cls)) issues.push({ nodeId: null, level: 'error', message: `Name clashes with "${names.get(cls)}" in generated code` });
+        else names.set(cls, wf.name);
+      }
     }
     result.set(wf.id, issues);
   }
@@ -532,9 +626,15 @@ function collectNodeEntityUsage(
     case 'data.find':
       touch(c.entity, 'read', node.id, [
         ...(c.filters?.map((f) => f.field) ?? []),
-        c.mode !== 'byId' ? c.sortField : undefined,
+        c.mode !== 'byId' && c.mode !== 'page' ? c.sortField : undefined,
       ]);
       break;
+    case 'map.toEntity':
+    case 'map.toDto':
+      touch(c.entity, 'read', node.id);
+      break;
+    case 'map.updateFromDto':
+    case 'data.save':
     case 'data.create':
     case 'data.update':
       touch(c.entity, 'write', node.id, c.fields?.map((f) => f.name));

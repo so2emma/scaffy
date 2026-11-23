@@ -1,6 +1,7 @@
-import type { NodeConfig, StateMachine, Workflow } from './model';
+import type { NodeConfig, ServiceDefinition, StateMachine, Workflow } from './model';
 import { scopeFor, type ErdEntity, type ErdRelation } from './graph';
 import { stripBraces } from './nodeDefs';
+import { defaultBasePath, defaultServiceName, formatEntrySummary } from './defaultCrudService';
 
 const PLACEHOLDER_RE = /\{\{\s*([^{}]+?)\s*\}\}/g;
 
@@ -9,6 +10,8 @@ function mapConfigTemplates(c: NodeConfig, fn: (tpl: string) => string): NodeCon
   const strKeys = [
     'id',
     'target',
+    'dtoVar',
+    'returnExpr',
     'left',
     'right',
     'source',
@@ -34,6 +37,9 @@ function mapConfigTemplates(c: NodeConfig, fn: (tpl: string) => string): NodeCon
   if (next.assignments) {
     next.assignments = next.assignments.map((a) => ({ ...a, value: fn(a.value) }));
   }
+  if (next.callArgs) {
+    next.callArgs = next.callArgs.map((a) => ({ ...a, value: fn(a.value) }));
+  }
   if (next.conditions) {
     next.conditions = next.conditions.map((cond) => ({
       ...cond,
@@ -47,8 +53,40 @@ function mapConfigTemplates(c: NodeConfig, fn: (tpl: string) => string): NodeCon
   return next;
 }
 
+function replaceEntityTypeRef(typeStr: string, oldName: string, newName: string): string {
+  if (!typeStr) return typeStr;
+  return typeStr
+    .replace(new RegExp(`\\b${oldName}RequestDto\\b`, 'g'), `${newName}RequestDto`)
+    .replace(new RegExp(`\\b${oldName}ResponseDto\\b`, 'g'), `${newName}ResponseDto`)
+    .replace(new RegExp(`\\b${oldName}\\b`, 'g'), newName);
+}
+
+/** Renames entity-backed ServiceDefinition name, entityName, and default basePath when an ERD entity is renamed. */
+export function renameEntityInServices(
+  services: ServiceDefinition[],
+  oldName: string,
+  newName: string,
+): { services: ServiceDefinition[]; changes: number } {
+  if (!oldName || !newName || oldName === newName) return { services, changes: 0 };
+  let changes = 0;
+  const oldDefaultName = defaultServiceName(oldName);
+  const oldDefaultPath = defaultBasePath(oldName);
+  const next = services.map((svc) => {
+    if (svc.entityName !== oldName) return svc;
+    changes++;
+    return {
+      ...svc,
+      entityName: newName,
+      name: svc.name === oldDefaultName ? defaultServiceName(newName) : svc.name,
+      basePath: svc.basePath === oldDefaultPath ? defaultBasePath(newName) : svc.basePath,
+      updatedAt: new Date().toISOString(),
+    };
+  });
+  return { services: changes > 0 ? next : services, changes };
+}
+
 /**
- * Rebinds all references to `oldName` -> `newName` across a workflow's nodes and state machines.
+ * Rebinds all references to `oldName` -> `newName` across a workflow's nodes, signature, exposure, and state machines.
  * Returns the updated workflow and the number of references changed.
  */
 export function renameEntityInWorkflow(
@@ -56,23 +94,80 @@ export function renameEntityInWorkflow(
   oldName: string,
   newName: string,
   nodeIdFilter?: string | null,
+  newBasePath?: string,
 ): { workflow: Workflow; changes: number } {
   if (!oldName || !newName || oldName === newName) return { workflow: wf, changes: 0 };
   let changes = 0;
 
+  let exposure = wf.exposure;
+  if (!nodeIdFilter && exposure?.kind === 'entityEvent' && exposure.eventEntity === oldName) {
+    exposure = { ...exposure, eventEntity: newName };
+    changes++;
+  }
+
+  let params = wf.params;
+  if (!nodeIdFilter && params?.length) {
+    let paramsChanged = false;
+    const nextParams = params.map((p) => {
+      const nextType = replaceEntityTypeRef(p.type, oldName, newName);
+      if (nextType !== p.type) {
+        paramsChanged = true;
+        changes++;
+        return { ...p, type: nextType };
+      }
+      return p;
+    });
+    if (paramsChanged) params = nextParams;
+  }
+
+  let returnType = wf.returnType;
+  if (!nodeIdFilter && returnType) {
+    const nextRet = replaceEntityTypeRef(returnType, oldName, newName);
+    if (nextRet !== returnType) {
+      returnType = nextRet;
+      changes++;
+    }
+  }
+
   const nodes = wf.nodes.map((node) => {
     if (nodeIdFilter && node.id !== nodeIdFilter) return node;
+    let nextNode = node;
     if (node.data.config.entity === oldName) {
       changes++;
-      return {
-        ...node,
+      nextNode = {
+        ...nextNode,
         data: {
-          ...node.data,
-          config: { ...node.data.config, entity: newName },
+          ...nextNode.data,
+          title: nextNode.data.title.includes(oldName)
+            ? nextNode.data.title.replaceAll(oldName, newName)
+            : nextNode.data.title,
+          config: { ...nextNode.data.config, entity: newName },
         },
       };
     }
-    return node;
+    if (!nodeIdFilter && nextNode.data.kind === 'entry.method' && newBasePath && exposure) {
+      const summary = formatEntrySummary(exposure, newBasePath, wf.methodName ?? wf.name);
+      if (nextNode.data.config.path !== summary) {
+        nextNode = {
+          ...nextNode,
+          data: {
+            ...nextNode.data,
+            title: summary,
+            config: { ...nextNode.data.config, path: summary },
+          },
+        };
+      }
+    }
+    if (!nodeIdFilter && nextNode.data.kind === 'control.return' && nextNode.data.title.includes(oldName)) {
+      nextNode = {
+        ...nextNode,
+        data: {
+          ...nextNode.data,
+          title: nextNode.data.title.replaceAll(oldName, newName),
+        },
+      };
+    }
+    return nextNode;
   });
 
   const stateMachines = wf.stateMachines?.map((sm) => {
@@ -85,7 +180,15 @@ export function renameEntityInWorkflow(
 
   if (changes === 0) return { workflow: wf, changes: 0 };
   return {
-    workflow: { ...wf, nodes, ...(stateMachines ? { stateMachines } : {}), updatedAt: new Date().toISOString() },
+    workflow: {
+      ...wf,
+      ...(params ? { params } : {}),
+      ...(returnType !== undefined ? { returnType } : {}),
+      ...(exposure ? { exposure } : {}),
+      nodes,
+      ...(stateMachines ? { stateMachines } : {}),
+      updatedAt: new Date().toISOString(),
+    },
     changes,
   };
 }

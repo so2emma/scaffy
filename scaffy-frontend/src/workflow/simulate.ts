@@ -162,6 +162,22 @@ export function simulate(wf: Workflow, entities: ErdEntity[], inp: SimInput): Si
     };
 
     switch (node.data.kind) {
+      case 'entry.method': {
+        const params = wf.params ?? [];
+        const rawInput = inp.input && typeof inp.input === 'object' ? (inp.input as Record<string, unknown>) : {};
+        for (const p of params) {
+          if (p.source === 'pageable') {
+            ctx[p.name] = { page: 0, size: 20 };
+          } else if (p.source === 'body') {
+            ctx[p.name] = rawInput[p.name] ?? rawInput;
+          } else {
+            ctx[p.name] = rawInput[p.name] ?? (p.name === 'id' ? 1 : '');
+          }
+        }
+        ctx.input = inp.input ?? {};
+        record(node, `Entered ${wf.methodName ?? wf.name}(${params.map((p) => p.name).join(', ')})`);
+        return follow(node, 'next');
+      }
       case 'trigger.manual':
       case 'trigger.webhook':
         ctx.input = inp.input ?? {};
@@ -202,6 +218,9 @@ export function simulate(wf: Workflow, entities: ErdEntity[], inp: SimInput): Si
           const id = ev(c.id);
           const pk = pkOf(entities, c.entity);
           value = rows.find((r) => compare(r[pk], 'eq', id)) ?? null;
+          if (!value && c.orThrowNotFound) {
+            throw new StepError(`404 Not Found: ${c.entity} not found with id ${stringify(id)}`);
+          }
         } else {
           let list = rows.filter((r) => (c.filters || []).every((f) => compare(r[f.field], f.op, ev(f.value))));
           if (c.sortField) {
@@ -216,6 +235,64 @@ export function simulate(wf: Workflow, entities: ErdEntity[], inp: SimInput): Si
         const n = Array.isArray(value) ? `${value.length} ${c.entity} record(s)` : value ? `1 ${c.entity}` : `no ${c.entity}`;
         record(node, `Found ${n}`, { output: out(c.output, value) });
         return follow(node, 'next');
+      }
+      case 'data.save': {
+        const ent = entityOf(c.entity);
+        const rows = table(c.entity);
+        const raw = ev(c.target);
+        if (!raw || typeof raw !== 'object') throw new StepError(`Nothing to save for ${c.entity}`);
+        const row = { ...(raw as Row) };
+        const pkAttr = ent?.attributes.find((a) => a.primaryKey);
+        const pkName = pkAttr?.name ?? 'id';
+        const existingIdx = row[pkName] != null ? rows.findIndex((r) => compare(r[pkName], 'eq', row[pkName])) : -1;
+        if (existingIdx >= 0) {
+          rows[existingIdx] = row;
+        } else {
+          if (pkAttr && (row[pkName] == null || row[pkName] === '')) {
+            row[pkName] =
+              pkAttr.type === 'UUID'
+                ? crypto.randomUUID()
+                : rows.reduce((m, r) => Math.max(m, Number(r[pkName]) || 0), 0) + 1;
+          }
+          rows.push(row);
+        }
+        record(node, `Saved ${c.entity} #${stringify(row[pkName])}`, { output: out(c.output, row) });
+        return follow(node, 'next');
+      }
+      case 'map.toEntity': {
+        const dtoVal = ev(c.dtoVar || '{{dto}}');
+        const mapped: Row = dtoVal && typeof dtoVal === 'object' ? { ...(dtoVal as Row) } : {};
+        record(node, `Mapped DTO to ${c.entity || 'entity'}`, { output: out(c.output, mapped) });
+        return follow(node, 'next');
+      }
+      case 'map.updateFromDto': {
+        const targetVal = ev(c.target);
+        const dtoVal = ev(c.dtoVar || '{{dto}}');
+        if (!targetVal || typeof targetVal !== 'object') throw new StepError('Target entity is empty');
+        if (dtoVal && typeof dtoVal === 'object') {
+          Object.assign(targetVal as Row, dtoVal as Row);
+        }
+        record(node, `Updated ${c.entity || 'entity'} fields from DTO`);
+        return follow(node, 'next');
+      }
+      case 'map.toDto': {
+        const targetVal = ev(c.target);
+        const mapped = targetVal && typeof targetVal === 'object' ? { ...(targetVal as Row) } : targetVal;
+        record(node, `Mapped ${c.entity || 'entity'} to response DTO`, { output: out(c.output, mapped) });
+        return follow(node, 'next');
+      }
+      case 'service.call': {
+        const resultVal = null;
+        record(node, `Called service operation`, { output: c.output ? out(c.output, resultVal) : undefined });
+        return follow(node, 'next');
+      }
+      case 'control.throw': {
+        const status = c.httpStatus ?? (c.errorType === 'notFound' ? 404 : 400);
+        throw new StopSignal('error', `HTTP ${status}: ${stringify(ev(c.message))}`, null);
+      }
+      case 'control.return': {
+        const val = c.returnExpr ? ev(c.returnExpr) : null;
+        throw new StopSignal('success', 'Returned response', val);
       }
       case 'data.create': {
         const ent = entityOf(c.entity);
@@ -251,13 +328,28 @@ export function simulate(wf: Workflow, entities: ErdEntity[], inp: SimInput): Si
       }
       case 'data.delete': {
         const ent = entityOf(c.entity);
-        const target = ev(c.target);
-        const row = findRow(c.entity, target);
-        if (!row) throw new StepError(`${c.entity} not found in the database`);
+        let row: Row | undefined;
+        let target: unknown;
+        if (c.deleteById) {
+          const id = ev(c.id);
+          const pk = pkOf(entities, c.entity);
+          row = table(c.entity).find((r) => !isSoftDeleted(ent, r) && compare(r[pk], 'eq', id));
+          target = row;
+        } else {
+          target = ev(c.target);
+          row = findRow(c.entity, target);
+        }
+        if (!row) {
+          if (c.orThrowNotFound || !c.deleteById) {
+            throw new StepError(`404 Not Found: ${c.entity} not found in the database`);
+          }
+          record(node, `${c.entity} not found (no-op)`);
+          return follow(node, 'next');
+        }
         if (ent?.softDelete) {
           const ts = (inp.clock ? inp.clock() : new Date()).toISOString().slice(0, 19);
           row.deletedAt = ts;
-          if (target !== row) (target as Row).deletedAt = ts;
+          if (target && target !== row) (target as Row).deletedAt = ts;
           record(node, `Soft-deleted ${c.entity} (deletedAt = ${ts})`);
         } else {
           db[c.entity!] = table(c.entity).filter((r) => r !== row);

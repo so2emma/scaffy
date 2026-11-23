@@ -1,8 +1,10 @@
 import { useMemo } from 'react';
 import {
+  ArrowRightLeft,
   Braces,
   Calculator,
   Clock,
+  CornerDownLeft,
   Database,
   FilePlus,
   GitBranch,
@@ -11,10 +13,14 @@ import {
   Mail,
   OctagonX,
   Pencil,
+  PhoneCall,
   Play,
   Repeat,
+  Save,
   Search,
+  ShieldAlert,
   Sigma,
+  Terminal,
   Trash2,
   Webhook,
   type LucideIcon,
@@ -27,13 +33,18 @@ import type { NodeKind } from '../../workflow/model';
 import type { AddStepTarget } from '../../store/useWorkflowStore';
 
 export const ICONS: Record<string, LucideIcon> = {
+  ArrowRightLeft,
   Play,
   Clock,
+  CornerDownLeft,
   Database,
   Webhook,
   Search,
+  Save,
+  ShieldAlert,
   FilePlus,
   Pencil,
+  PhoneCall,
   Trash2,
   GitBranch,
   GitCommit,
@@ -44,6 +55,7 @@ export const ICONS: Record<string, LucideIcon> = {
   OctagonX,
   Globe,
   Mail,
+  Terminal,
 };
 
 /** ERD entities (including relationships, soft-delete, and constraints) in the shape workflows need. */

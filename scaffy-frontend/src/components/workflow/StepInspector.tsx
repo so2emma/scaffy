@@ -715,6 +715,71 @@ function FieldEditor({ field, nodeKind, config, set, entities, scope, vars, stat
         </div>
       );
     }
+    case 'checkbox':
+      return (
+        <label className="flex cursor-pointer items-center gap-2 text-xs text-content">
+          <input
+            id={id}
+            type="checkbox"
+            checked={Boolean(v)}
+            onChange={(e) => set({ [field.key]: e.target.checked })}
+            className="h-3.5 w-3.5 rounded border-border accent-accent"
+          />
+          <span>{field.help || field.label}</span>
+        </label>
+      );
+    case 'serviceCall': {
+      const args = config.callArgs ?? [];
+      return (
+        <div className="space-y-2">
+          <input
+            aria-label="Target service ID"
+            className="input !py-1.5 !text-xs font-mono"
+            value={config.targetServiceId ?? ''}
+            placeholder="Select service…"
+            onChange={(e) => set({ targetServiceId: e.target.value })}
+          />
+          <input
+            aria-label="Target operation ID"
+            className="input !py-1.5 !text-xs font-mono"
+            value={config.targetOperationId ?? ''}
+            placeholder="Select operation…"
+            onChange={(e) => set({ targetOperationId: e.target.value })}
+          />
+          {args.map((a, i) => (
+            <div key={i} className="flex gap-1.5">
+              <input
+                aria-label="Argument name"
+                className="input !w-28 !py-1.5 !text-xs font-mono"
+                value={a.name}
+                onChange={(e) =>
+                  set({
+                    callArgs: args.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)),
+                  })
+                }
+              />
+              <div className="flex-1">
+                <VarInput
+                  ariaLabel="Argument value"
+                  value={a.value}
+                  onChange={(val) =>
+                    set({
+                      callArgs: args.map((x, j) => (j === i ? { ...x, value: val } : x)),
+                    })
+                  }
+                  options={vars}
+                />
+              </div>
+              <RowButton
+                label="Remove argument"
+                onClick={() => set({ callArgs: args.filter((_, j) => j !== i) })}
+              />
+            </div>
+          ))}
+          <AddRow onClick={() => set({ callArgs: [...args, { name: '', value: '' }] })}>Add argument</AddRow>
+        </div>
+      );
+    }
   }
 }
 

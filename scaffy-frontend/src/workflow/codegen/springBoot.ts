@@ -158,14 +158,26 @@ function fallbackMethodBase(node: WFNode): string {
       return 'onSchedule';
     case 'trigger.entity':
       return toCamelIdentifier(`on ${entity} ${c.event || 'changed'}`) || 'onRecordEvent';
+    case 'entry.method':
+      return toCamelIdentifier(`enter ${c.path || 'method'}`) || 'enterMethod';
     case 'data.find':
       return c.mode === 'byId' ? `find${entity}ById` : `find${entity}`;
     case 'data.create':
       return `create${entity}`;
     case 'data.update':
       return `update${entity}`;
+    case 'data.save':
+      return `save${entity}`;
     case 'data.delete':
       return `delete${entity}`;
+    case 'map.toEntity':
+      return `mapDtoTo${entity}`;
+    case 'map.updateFromDto':
+      return `update${entity}FromDto`;
+    case 'map.toDto':
+      return `map${entity}ToDto`;
+    case 'service.call':
+      return toCamelIdentifier(`call ${c.output || 'service'}`) || 'callService';
     case 'logic.if':
       return 'checkCondition';
     case 'logic.set':
@@ -178,6 +190,10 @@ function fallbackMethodBase(node: WFNode): string {
       return toCamelIdentifier(`for each ${c.itemVar || 'item'}`) || 'forEachItem';
     case 'control.stop':
       return c.outcome === 'error' ? 'failWorkflow' : 'completeWorkflow';
+    case 'control.throw':
+      return toCamelIdentifier(`throw ${c.errorType || 'error'}`) || 'throwHttpError';
+    case 'control.return':
+      return 'returnResponse';
     case 'http.request':
       return toCamelIdentifier(`call ${c.output || 'http'}`) || 'sendHttpRequest';
     case 'notify.email':
@@ -390,6 +406,7 @@ function renderNodeBody(
     case 'trigger.webhook':
     case 'trigger.schedule':
     case 'trigger.entity':
+    case 'entry.method':
       return call(node, 'next');
     case 'data.find': {
       if (!ent) return `${I}// Select an entity to query\n` + call(node, 'next');
@@ -455,6 +472,30 @@ function renderNodeBody(
       if (IDENT.test(v)) body += `${I}ctx.put(${jstr(v)}, target);\n`;
       return body + call(node, 'next');
     }
+    case 'data.save': {
+      if (!ent) return `${I}// Select an entity to save\n` + call(node, 'next');
+      importEntity(ent.name);
+      imp.add(`${pkg}.workflow.runtime.Q`);
+      return (
+        `${I}${ent.name} saved = em.merge(Q.managed(em, ${ent.name}.class, ${eval_(c.target)}));\n` +
+        `${I}ctx.put(${jstr(c.output || 'saved')}, saved);\n` +
+        call(node, 'next')
+      );
+    }
+    case 'map.toEntity':
+      return `${I}// Map ${comment(c.dtoVar || 'dto')} -> ${comment(c.entity || 'Entity')} (compiled into typed ServiceImpl)\n` + call(node, 'next');
+    case 'map.updateFromDto':
+      return `${I}// Update ${comment(c.target || 'entity')} from ${comment(c.dtoVar || 'dto')} (compiled into typed ServiceImpl)\n` + call(node, 'next');
+    case 'map.toDto':
+      return `${I}ctx.put(${jstr(c.output || 'dto')}, ${eval_(c.target)});\n` + call(node, 'next');
+    case 'service.call':
+      return `${I}// Call peer service operation (compiled into typed ServiceImpl)\n` + call(node, 'next');
+    case 'control.throw':
+      flags.hasErrorStop = true;
+      imp.add(`${pkg}.workflow.runtime.WorkflowFailedException`);
+      return `${I}throw new WorkflowFailedException(Expr.str(${eval_(c.message)}));\n`;
+    case 'control.return':
+      return `${I}throw new WorkflowStop("OK", ${c.returnExpr ? eval_(c.returnExpr) : 'null'});\n`;
     case 'data.delete': {
       if (!ent) return `${I}// Select an entity to delete\n` + call(node, 'next');
       importEntity(ent.name);

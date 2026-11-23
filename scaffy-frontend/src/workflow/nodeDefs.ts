@@ -6,6 +6,7 @@ export type FieldType =
   | 'text'
   | 'textarea'
   | 'number'
+  | 'checkbox'
   | 'select'
   | 'entity'
   | 'entityField'
@@ -14,7 +15,8 @@ export type FieldType =
   | 'conditions'
   | 'headers'
   | 'stateMachine'
-  | 'stateMachineState';
+  | 'stateMachineState'
+  | 'serviceCall';
 
 export interface FieldDef {
   key: keyof NodeConfig;
@@ -97,7 +99,18 @@ const filtersText = (filters?: { field: string; op: string; value: string }[]) =
     : '';
 
 export const NODE_DEFS: NodeDef[] = [
-  // ───────────── Triggers ─────────────
+  // ───────────── Triggers / Service Method Entry ─────────────
+  {
+    kind: 'entry.method',
+    category: 'trigger',
+    label: 'Service method',
+    description: 'Entry point for a service operation (REST endpoint, internal method, cron, webhook, or event)',
+    icon: 'Terminal',
+    outputs: NEXT,
+    fields: [],
+    defaults: () => ({}),
+    summary: (c) => c.path || 'Service method entry',
+  },
   {
     kind: 'trigger.manual',
     category: 'trigger',
@@ -188,7 +201,7 @@ export const NODE_DEFS: NodeDef[] = [
     kind: 'data.find',
     category: 'data',
     label: 'Find records',
-    description: 'Look up records from the database',
+    description: 'Look up records via Spring Data repository',
     icon: 'Search',
     outputs: NEXT,
     fields: [
@@ -199,13 +212,21 @@ export const NODE_DEFS: NodeDef[] = [
         type: 'select',
         options: [
           { value: 'list', label: 'All matching records (list)' },
+          { value: 'page', label: 'Paginated records (Page<T>)' },
           { value: 'first', label: 'First matching record' },
           { value: 'byId', label: 'One record by id' },
         ],
       },
-      { key: 'id', label: 'Id', type: 'text', template: true, placeholder: '{{input.orderId}}', showIf: (c) => c.mode === 'byId', required: true },
-      { key: 'filters', label: 'Where', type: 'filters', entityKey: 'entity', showIf: (c) => c.mode !== 'byId' },
-      { key: 'sortField', label: 'Sort by', type: 'entityField', entityKey: 'entity', showIf: (c) => c.mode !== 'byId' },
+      { key: 'id', label: 'Id', type: 'text', template: true, placeholder: '{{id}}', showIf: (c) => c.mode === 'byId', required: true },
+      {
+        key: 'orThrowNotFound',
+        label: 'Throw 404 Not Found if missing',
+        type: 'checkbox',
+        help: 'Emits .orElseThrow(() -> new ResourceNotFoundException(...)) so later steps get a guaranteed non-null entity.',
+        showIf: (c) => c.mode === 'byId' || c.mode === 'first',
+      },
+      { key: 'filters', label: 'Where', type: 'filters', entityKey: 'entity', showIf: (c) => c.mode !== 'byId' && c.mode !== 'page' },
+      { key: 'sortField', label: 'Sort by', type: 'entityField', entityKey: 'entity', showIf: (c) => c.mode !== 'byId' && c.mode !== 'page' },
       {
         key: 'sortDir',
         label: 'Direction',
@@ -214,23 +235,99 @@ export const NODE_DEFS: NodeDef[] = [
           { value: 'asc', label: 'Ascending' },
           { value: 'desc', label: 'Descending' },
         ],
-        showIf: (c) => c.mode !== 'byId' && !!c.sortField,
+        showIf: (c) => c.mode !== 'byId' && c.mode !== 'page' && !!c.sortField,
       },
       { key: 'limit', label: 'Max records', type: 'number', placeholder: 'no limit', showIf: (c) => c.mode === 'list' },
       outputField('records'),
     ],
-    defaults: () => ({ entity: '', mode: 'list', filters: [], sortField: '', sortDir: 'asc', output: 'records' }),
+    defaults: () => ({ entity: '', mode: 'list', filters: [], sortField: '', sortDir: 'asc', orThrowNotFound: false, output: 'records' }),
     summary: (c) =>
       c.mode === 'byId'
-        ? `${c.entity || 'Record'} with id ${c.id || '?'}`
-        : `${c.mode === 'first' ? 'First' : 'All'} ${c.entity || 'records'}${filtersText(c.filters)}`,
-    produces: (c) => (c.mode === 'list' ? 'list' : 'record'),
+        ? `${c.entity || 'Record'} by id ${c.id || '?'}${c.orThrowNotFound ? ' (or 404)' : ''}`
+        : c.mode === 'page'
+          ? `Page of ${c.entity || 'records'} (pageable)`
+          : `${c.mode === 'first' ? 'First' : 'All'} ${c.entity || 'records'}${filtersText(c.filters)}`,
+    produces: (c) => (c.mode === 'list' || c.mode === 'page' ? 'list' : 'record'),
+  },
+  {
+    kind: 'map.toEntity',
+    category: 'data',
+    label: 'Map DTO → Entity',
+    description: 'Convert a RequestDto into a JPA entity using MapStruct and resolve relationships',
+    icon: 'ArrowRightLeft',
+    outputs: NEXT,
+    fields: [
+      { key: 'entity', label: 'Entity', type: 'entity', required: true },
+      { key: 'dtoVar', label: 'Request DTO variable', type: 'text', template: true, placeholder: '{{dto}}', required: true },
+      {
+        key: 'resolveRelations',
+        label: 'Resolve relationship IDs from DTO',
+        type: 'checkbox',
+        help: 'Calls resolveRelationships(dto, entity) to attach related entities by ID.',
+      },
+      outputField('entity'),
+    ],
+    defaults: () => ({ entity: '', dtoVar: '{{dto}}', resolveRelations: true, output: 'entity' }),
+    summary: (c) => `Map ${stripBraces(c.dtoVar) || 'dto'} → ${c.entity || 'Entity'}${c.resolveRelations ? ' + relations' : ''}`,
+    produces: () => 'record',
+  },
+  {
+    kind: 'map.updateFromDto',
+    category: 'data',
+    label: 'Update Entity from DTO',
+    description: 'Patch an existing entity from a RequestDto using MapStruct',
+    icon: 'ArrowRightLeft',
+    outputs: NEXT,
+    fields: [
+      { key: 'entity', label: 'Entity', type: 'entity', required: true },
+      { key: 'target', label: 'Target entity', type: 'text', template: true, placeholder: '{{entity}}', required: true },
+      { key: 'dtoVar', label: 'Request DTO variable', type: 'text', template: true, placeholder: '{{dto}}', required: true },
+      {
+        key: 'resolveRelations',
+        label: 'Resolve relationship IDs from DTO',
+        type: 'checkbox',
+      },
+    ],
+    defaults: () => ({ entity: '', target: '{{entity}}', dtoVar: '{{dto}}', resolveRelations: true }),
+    summary: (c) => `Patch ${stripBraces(c.target) || 'entity'} from ${stripBraces(c.dtoVar) || 'dto'}`,
+  },
+  {
+    kind: 'map.toDto',
+    category: 'data',
+    label: 'Map Entity → DTO',
+    description: 'Convert an entity, list, or page into ResponseDto via MapStruct',
+    icon: 'ArrowRightLeft',
+    outputs: NEXT,
+    fields: [
+      { key: 'entity', label: 'Entity', type: 'entity', required: true },
+      { key: 'target', label: 'Source entity / list / page', type: 'text', template: true, placeholder: '{{saved}}', required: true },
+      outputField('responseDto'),
+    ],
+    defaults: () => ({ entity: '', target: '{{saved}}', output: 'responseDto' }),
+    summary: (c) => `Map ${stripBraces(c.target) || 'entity'} → ${c.entity || 'Entity'}ResponseDto`,
+    produces: () => 'value',
+  },
+  {
+    kind: 'data.save',
+    category: 'data',
+    label: 'Save record',
+    description: 'Persist an entity using its Spring Data repository',
+    icon: 'Save',
+    outputs: NEXT,
+    fields: [
+      { key: 'entity', label: 'Entity', type: 'entity', required: true },
+      { key: 'target', label: 'Entity to save', type: 'text', template: true, placeholder: '{{entity}}', required: true },
+      outputField('saved'),
+    ],
+    defaults: () => ({ entity: '', target: '{{entity}}', output: 'saved' }),
+    summary: (c) => `Save ${stripBraces(c.target) || c.entity || 'record'} via repository`,
+    produces: () => 'record',
   },
   {
     kind: 'data.create',
     category: 'data',
     label: 'Create record',
-    description: 'Insert a new record',
+    description: 'Build and save a new record with explicit fields',
     icon: 'FilePlus',
     outputs: NEXT,
     fields: [
@@ -246,7 +343,7 @@ export const NODE_DEFS: NodeDef[] = [
     kind: 'data.update',
     category: 'data',
     label: 'Update record',
-    description: 'Change fields on an existing record',
+    description: 'Change specific fields on an existing record and save',
     icon: 'Pencil',
     outputs: NEXT,
     fields: [
@@ -262,15 +359,47 @@ export const NODE_DEFS: NodeDef[] = [
     kind: 'data.delete',
     category: 'data',
     label: 'Delete record',
-    description: 'Remove a record',
+    description: 'Remove (or soft-delete) a record by ID or reference',
     icon: 'Trash2',
     outputs: NEXT,
     fields: [
       { key: 'entity', label: 'Entity', type: 'entity', required: true },
-      { key: 'target', label: 'Record to delete', type: 'text', template: true, placeholder: '{{record}}', required: true },
+      {
+        key: 'deleteById',
+        label: 'Delete directly by ID',
+        type: 'checkbox',
+        help: 'Uses repository.existsById(id) + repository.deleteById(id) instead of passing a loaded entity variable.',
+      },
+      {
+        key: 'id',
+        label: 'Record ID',
+        type: 'text',
+        template: true,
+        placeholder: '{{id}}',
+        showIf: (c) => Boolean(c.deleteById),
+        required: true,
+      },
+      {
+        key: 'orThrowNotFound',
+        label: 'Throw 404 Not Found if missing',
+        type: 'checkbox',
+        showIf: (c) => Boolean(c.deleteById),
+      },
+      {
+        key: 'target',
+        label: 'Record to delete',
+        type: 'text',
+        template: true,
+        placeholder: '{{record}}',
+        showIf: (c) => !c.deleteById,
+        required: true,
+      },
     ],
-    defaults: () => ({ entity: '', target: '{{record}}' }),
-    summary: (c) => `Delete ${stripBraces(c.target) || 'record'}`,
+    defaults: () => ({ entity: '', deleteById: false, id: '{{id}}', orThrowNotFound: true, target: '{{record}}' }),
+    summary: (c) =>
+      c.deleteById
+        ? `Delete ${c.entity || 'record'} #${stripBraces(c.id) || '?'}${c.orThrowNotFound ? ' (or 404)' : ''}`
+        : `Delete ${stripBraces(c.target) || 'record'}`,
   },
 
   // ───────────── Logic ─────────────
@@ -426,8 +555,99 @@ export const NODE_DEFS: NodeDef[] = [
     defaults: () => ({ outcome: 'success', message: '', result: '' }),
     summary: (c) => `${c.outcome === 'error' ? 'Fail' : 'Finish'}${c.message ? ': ' + c.message : ''}`,
   },
+  {
+    kind: 'control.throw',
+    category: 'control',
+    label: 'Throw HTTP error',
+    description: 'Abort transaction and return a typed HTTP error response',
+    icon: 'ShieldAlert',
+    outputs: [],
+    fields: [
+      {
+        key: 'errorType',
+        label: 'Exception type',
+        type: 'select',
+        options: [
+          { value: 'business', label: 'BusinessException (custom HTTP status)' },
+          { value: 'notFound', label: 'ResourceNotFoundException (404)' },
+        ],
+      },
+      {
+        key: 'httpStatus',
+        label: 'HTTP status',
+        type: 'select',
+        options: [
+          { value: '400', label: '400 Bad Request' },
+          { value: '403', label: '403 Forbidden' },
+          { value: '404', label: '404 Not Found' },
+          { value: '409', label: '409 Conflict' },
+          { value: '422', label: '422 Unprocessable Entity' },
+        ],
+        showIf: (c) => c.errorType !== 'notFound',
+      },
+      { key: 'message', label: 'Error message', type: 'text', template: true, placeholder: 'Insufficient stock for {{product.name}}', required: true },
+    ],
+    defaults: () => ({ errorType: 'business', httpStatus: 400, message: '' }),
+    summary: (c) =>
+      c.errorType === 'notFound'
+        ? `Throw 404: ${c.message || 'Not found'}`
+        : `Throw ${c.httpStatus || 400}: ${c.message || 'Error'}`,
+  },
+  {
+    kind: 'control.return',
+    category: 'control',
+    label: 'Return response',
+    description: 'Return the final typed result from this service method',
+    icon: 'CornerDownLeft',
+    outputs: [],
+    fields: [
+      {
+        key: 'returnExpr',
+        label: 'Return value (leave empty for void)',
+        type: 'text',
+        template: true,
+        placeholder: '{{saved}}',
+      },
+      {
+        key: 'mapWithMapper',
+        label: 'Auto-map entity to ResponseDto',
+        type: 'checkbox',
+        help: 'Applies <Entity>Mapper::toDto when returning an entity, list, or page.',
+        showIf: (c) => Boolean(c.returnExpr?.trim()),
+      },
+    ],
+    defaults: () => ({ returnExpr: '{{saved}}', mapWithMapper: true }),
+    summary: (c) =>
+      c.returnExpr?.trim()
+        ? `Return ${stripBraces(c.returnExpr)}${c.mapWithMapper ? ' (as DTO)' : ''}`
+        : 'Return void (204)',
+  },
 
-  // ───────────── Integrations ─────────────
+  // ───────────── Integrations & Service Composition ─────────────
+  {
+    kind: 'service.call',
+    category: 'integration',
+    label: 'Call service',
+    description: 'Invoke a method on another service in your application',
+    icon: 'PhoneCall',
+    outputs: NEXT,
+    fields: [
+      { key: 'targetServiceId', label: 'Target service & method', type: 'serviceCall', required: true },
+      {
+        key: 'output',
+        label: 'Save return value as (optional)',
+        type: 'text',
+        placeholder: 'result',
+        help: 'Leave empty if calling a void method.',
+      },
+    ],
+    defaults: () => ({ targetServiceId: '', targetOperationId: '', callArgs: [], output: '' }),
+    summary: (c) =>
+      c.targetOperationId
+        ? `Call service method${c.output ? ` → ${c.output}` : ''}`
+        : 'Select service method to call',
+    produces: (c) => (c.output ? 'value' : 'none'),
+  },
   {
     kind: 'http.request',
     category: 'integration',
@@ -508,7 +728,7 @@ export const NODE_DEF_MAP: Record<NodeKind, NodeDef> = Object.fromEntries(
 
 export const getNodeDef = (kind: NodeKind): NodeDef => NODE_DEF_MAP[kind];
 
-export const isTrigger = (kind: NodeKind) => kind.startsWith('trigger.');
+export const isTrigger = (kind: NodeKind) => kind.startsWith('trigger.') || kind === 'entry.method';
 
 export function stripBraces(v?: string): string {
   if (!v) return '';

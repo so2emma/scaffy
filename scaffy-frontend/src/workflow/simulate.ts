@@ -1,5 +1,4 @@
 import type { NodeConfig, StateMachine, WFNode, Workflow } from './model';
-import { getNodeDef } from './nodeDefs';
 import { aggregate, compare, evalJson, evalTemplate, math, stringify, type Ctx } from './expressions';
 import { outgoing, triggerOf, type ErdEntity } from './graph';
 
@@ -13,6 +12,10 @@ export interface SimInput {
   http: { status: number; body: unknown };
   clock?: () => Date;
   sharedStateMachines?: StateMachine[];
+  /** All operations in the project so `service.call` executes the target method live against the same MockDb. */
+  allWorkflows?: Workflow[];
+  /** Internal recursion depth guard for nested `service.call` execution. */
+  _callDepth?: number;
 }
 
 export interface SimStep {
@@ -282,8 +285,32 @@ export function simulate(wf: Workflow, entities: ErdEntity[], inp: SimInput): Si
         return follow(node, 'next');
       }
       case 'service.call': {
-        const resultVal = null;
-        record(node, `Called service operation`, { output: c.output ? out(c.output, resultVal) : undefined });
+        const depth = inp._callDepth ?? 0;
+        if (depth >= 5) throw new StepError('Max nested service call depth (5) reached');
+        const targetOp = (inp.allWorkflows ?? []).find((w) => w.id === c.targetOperationId);
+        if (!targetOp) {
+          record(node, 'Target service method not configured', { status: 'error' });
+          throw new StepError('Select a target service method to call');
+        }
+        const callPayload: Record<string, unknown> = {};
+        for (const arg of c.callArgs ?? []) {
+          if (arg.name) callPayload[arg.name] = ev(arg.value);
+        }
+        const sub = simulate(targetOp, entities, {
+          ...inp,
+          input: callPayload,
+          db,
+          _callDepth: depth + 1,
+        });
+        if (sub.status === 'error') {
+          throw new StepError(`${targetOp.methodName ?? targetOp.name}() failed: ${sub.message}`);
+        }
+        // Apply mutated DB state and side effects from the called service operation
+        for (const [k, rows] of Object.entries(sub.db)) db[k] = rows;
+        for (const se of sub.sideEffects) sideEffects.push(se);
+        record(node, `Called ${targetOp.methodName ?? targetOp.name}(${Object.keys(callPayload).join(', ')})`, {
+          output: c.output ? out(c.output, sub.result) : undefined,
+        });
         return follow(node, 'next');
       }
       case 'control.throw': {
@@ -528,16 +555,37 @@ export function sampleRows(entity: ErdEntity, count = 3): Row[] {
   );
 }
 
-/** Entities touched by a workflow, used to prefill the mock database. */
-export function entitiesUsed(wf: Workflow, sharedStateMachines: StateMachine[] = []): string[] {
+/** Entities touched by a workflow/operation, used to prefill the mock database. */
+export function entitiesUsed(
+  wf: Workflow,
+  sharedStateMachines: StateMachine[] = [],
+  allWorkflows: Workflow[] = [],
+  visitedIds = new Set<string>(),
+): string[] {
+  if (visitedIds.has(wf.id)) return [];
+  visitedIds.add(wf.id);
   const names = new Set<string>();
   const allSMs = [...sharedStateMachines, ...(wf.stateMachines ?? [])];
+  for (const p of wf.params ?? []) {
+    if (p.type.endsWith('RequestDto')) names.add(p.type.slice(0, -'RequestDto'.length));
+    else if (p.type.endsWith('ResponseDto')) names.add(p.type.slice(0, -'ResponseDto'.length));
+  }
+  if (wf.exposure?.kind === 'entityEvent' && wf.exposure.eventEntity) {
+    names.add(wf.exposure.eventEntity);
+  }
   for (const n of wf.nodes) {
-    const def = getNodeDef(n.data.kind);
-    if (def.fields.some((f) => f.type === 'entity') && n.data.config.entity) names.add(n.data.config.entity);
+    if (n.data.config.entity) names.add(n.data.config.entity);
     if (n.data.kind === 'state.transition' && n.data.config.stateMachineId) {
       const sm = allSMs.find((m) => m.id === n.data.config.stateMachineId);
       if (sm?.entity) names.add(sm.entity);
+    }
+    if (n.data.kind === 'service.call' && n.data.config.targetOperationId) {
+      const tgt = allWorkflows.find((w) => w.id === n.data.config.targetOperationId);
+      if (tgt) {
+        for (const e of entitiesUsed(tgt, sharedStateMachines, allWorkflows, visitedIds)) {
+          names.add(e);
+        }
+      }
     }
   }
   return [...names];

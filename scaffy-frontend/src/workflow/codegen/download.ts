@@ -9,6 +9,7 @@ import {
   type GeneratedWorkflows,
   type WorkflowIntegrationSpec,
 } from './springBoot';
+import { buildDiagramPayloadWithServices } from './serviceSpec';
 import { downloadBlob, mergeIntoProjectZip, projectFolder } from './package';
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
@@ -130,21 +131,24 @@ export function buildCurrentWorkflowIntegration(frameworkOverride?: string): Wor
 }
 
 export interface DownloadOutcome {
+  activeServices: number;
   workflowFiles: number;
   skipped: GeneratedWorkflows['skipped'];
 }
 
 /**
- * Downloads the generated project from the backend and adds workflow code (Spring Boot only).
+ * Downloads the generated project from the backend using `DiagramDto.services` as the single source of truth.
  * Throws with the backend's message when generation fails.
  */
 export async function downloadProject(
   replacements?: { from: string; to: string }[],
 ): Promise<DownloadOutcome> {
   const diagram = useDiagramStore.getState();
+  const { services, workflows, stateMachines } = useWorkflowStore.getState();
+  const shared = collectStateMachines(workflows, stateMachines);
   const schema = diagram.getDiagramSchema();
-  const workflowIntegration = buildCurrentWorkflowIntegration();
-  const payload = workflowIntegration ? { ...schema, workflowIntegration } : schema;
+  const payload = buildDiagramPayloadWithServices(schema, services, workflows, shared);
+
   const res = await fetch(`${API_BASE}/api/scaffold/generate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -153,16 +157,15 @@ export async function downloadProject(
   });
   if (!res.ok) throw new Error((await res.text()) || `Code generation failed (HTTP ${res.status})`);
   let blob = await res.blob();
-  const gen = generateAllWorkflows();
-  const count = gen ? Object.keys(gen.files).length : 0;
-  if ((gen && count) || (replacements && replacements.length > 0)) {
+  if (replacements && replacements.length > 0) {
     blob = await mergeIntoProjectZip(
       blob,
-      gen?.files ?? {},
+      {},
       projectFolder(diagram.projectName),
       replacements,
     );
   }
   downloadBlob(blob, `${diagram.projectName.toLowerCase()}-scaffold.zip`);
-  return { workflowFiles: count, skipped: gen?.skipped ?? [] };
+  const activeServiceCount = services.filter((s) => s.enabled).length;
+  return { activeServices: activeServiceCount, workflowFiles: activeServiceCount, skipped: [] };
 }

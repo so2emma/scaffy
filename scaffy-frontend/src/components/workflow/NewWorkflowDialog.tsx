@@ -2,21 +2,34 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Box,
   Check,
   Database,
   GitBranch,
+  Layers,
   Plus,
   Sparkles,
   X,
 } from 'lucide-react';
-import { NODE_DEFS, describeCron, isTrigger } from '../../workflow/nodeDefs';
-import type { NodeConfig, NodeKind } from '../../workflow/model';
+import { describeCron } from '../../workflow/nodeDefs';
+import type {
+  ExposureKind,
+  HttpMethod,
+  MethodParam,
+  NodeKind,
+  OperationExposure,
+} from '../../workflow/model';
+import {
+  buildCustomOperation,
+  standaloneBasePath,
+  toMethodName,
+} from '../../workflow/defaultCrudService';
 import { WORKFLOW_TEMPLATES, type WorkflowTemplate } from '../../workflow/templates';
 import { applyTemplate, CREATE_NEW_ENTITY } from '../../workflow/applyTemplate';
 import { buildEntityRecipes } from '../../workflow/recipes';
 import useWorkflowStore from '../../store/useWorkflowStore';
 import { useToast } from '../../hooks/useToast';
-import { ICONS, useErdEntities, useWorkflowUi } from './shared';
+import { useErdEntities, useWorkflowUi } from './shared';
 
 const CRON_PRESETS = [
   { label: 'Daily 09:00', cron: '0 0 9 * * *' },
@@ -24,13 +37,6 @@ const CRON_PRESETS = [
   { label: 'Every 15m', cron: '0 */15 * * * *' },
   { label: 'Mon 08:00', cron: '0 0 8 * * 1' },
 ];
-
-function slugifyPath(raw: string): string {
-  return raw
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-}
 
 /** Suggests a default mapping from a template entity role (e.g. PurchaseOrder) to an existing ERD entity (e.g. Order). */
 function suggestEntityMapping(tpl: WorkflowTemplate, erdNames: string[]): Record<string, string> {
@@ -42,7 +48,6 @@ function suggestEntityMapping(tpl: WorkflowTemplate, erdNames: string[]): Record
       mapping[req.name] = exact;
       continue;
     }
-    // Fuzzy match: e.g. PurchaseOrder <-> Order, SalesReport <-> Report
     const reqLower = req.name.toLowerCase();
     const fuzzy = erdNames.find((e) => {
       const el = e.toLowerCase();
@@ -57,6 +62,8 @@ export interface NewWorkflowDialogProps {
   open: boolean;
   onClose: () => void;
   initialEntity?: string;
+  initialServiceId?: string;
+  initialMode?: 'operation' | 'service';
   initialTrigger?: NodeKind;
 }
 
@@ -64,25 +71,48 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
   open,
   onClose,
   initialEntity,
-  initialTrigger,
+  initialServiceId,
+  initialMode,
 }) => {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const pressedOutsideRef = useRef(false);
-  const createWorkflow = useWorkflowStore((s) => s.createWorkflow);
+  const services = useWorkflowStore((s) => s.services);
   const addWorkflow = useWorkflowStore((s) => s.addWorkflow);
+  const createStandaloneService = useWorkflowStore((s) => s.createStandaloneService);
+  const addOperationToService = useWorkflowStore((s) => s.addOperationToService);
   const setPanel = useWorkflowUi((s) => s.setPanel);
   const entities = useErdEntities();
   const { showToast } = useToast();
 
-  const [name, setName] = useState('');
-  const [trigger, setTrigger] = useState<NodeKind>(
-    initialTrigger ?? (initialEntity ? 'trigger.entity' : 'trigger.manual'),
+  const enabledServices = useMemo(() => services.filter((s) => s.enabled), [services]);
+  const defaultTargetServiceId = useMemo(() => {
+    if (initialServiceId && enabledServices.some((s) => s.id === initialServiceId)) return initialServiceId;
+    if (initialEntity) {
+      const found = enabledServices.find((s) => s.kind === 'entity' && s.entityName === initialEntity);
+      if (found) return found.id;
+    }
+    return enabledServices[0]?.id ?? '';
+  }, [initialServiceId, initialEntity, enabledServices]);
+
+  const [mode, setMode] = useState<'operation' | 'service'>(
+    initialMode ?? (enabledServices.length > 0 ? 'operation' : 'service'),
   );
-  const [entity, setEntity] = useState(initialEntity ?? '');
-  const [event, setEvent] = useState<'created' | 'updated' | 'deleted'>('created');
-  const [apiPath, setApiPath] = useState('');
-  const [webhookPath, setWebhookPath] = useState('/webhooks/incoming');
+
+  // Add Method state
+  const [targetServiceId, setTargetServiceId] = useState(defaultTargetServiceId);
+  const [methodName, setMethodName] = useState('');
+  const [exposureKind, setExposureKind] = useState<ExposureKind>('rest');
+  const [httpMethod, setHttpMethod] = useState<HttpMethod>('POST');
+  const [subPath, setSubPath] = useState('');
+  const [includeIdParam, setIncludeIdParam] = useState(true);
   const [cron, setCron] = useState('0 0 9 * * *');
+  const [webhookPath, setWebhookPath] = useState('/webhooks/incoming');
+  const [eventType, setEventType] = useState<'created' | 'updated' | 'deleted'>('created');
+
+  // New Standalone Service state
+  const [newServiceName, setNewServiceName] = useState('');
+  const [newServiceBasePath, setNewServiceBasePath] = useState('');
+  const [firstMethodName, setFirstMethodName] = useState('execute');
 
   // Entity recipe selection
   const [recipeEntityOverride, setRecipeEntityOverride] = useState<string | null>(initialEntity ?? null);
@@ -102,9 +132,12 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
   }, [open]);
 
   const erdMap = useMemo(() => new Map(entities.map((e) => [e.name, e])), [entities]);
+  const selectedService = enabledServices.find((s) => s.id === targetServiceId) ?? enabledServices[0];
+  const selectedBoundEntity = selectedService?.entityName ? erdMap.get(selectedService.entityName) : undefined;
+
   const activeRecipeEntityName =
     (recipeEntityOverride && erdMap.has(recipeEntityOverride) ? recipeEntityOverride : null) ??
-    (entity && erdMap.has(entity) ? entity : null) ??
+    (selectedService?.entityName && erdMap.has(selectedService.entityName) ? selectedService.entityName : null) ??
     entities[0]?.name ??
     null;
   const activeRecipeEntity = activeRecipeEntityName ? erdMap.get(activeRecipeEntityName) ?? null : null;
@@ -116,29 +149,99 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
 
   if (!open) return null;
 
-  const suggestedName =
-    trigger === 'trigger.entity' && entity ? `On ${entity} ${event}` : 'e.g. Approve refunds';
+  const buildExposure = (cleanMethod: string): OperationExposure => {
+    switch (exposureKind) {
+      case 'rest': {
+        const defaultSub =
+          selectedBoundEntity && includeIdParam ? `/{id}/${cleanMethod}` : `/${cleanMethod}`;
+        const rawSub = subPath.trim() || defaultSub;
+        return {
+          kind: 'rest',
+          httpMethod,
+          subPath: rawSub.startsWith('/') ? rawSub : `/${rawSub}`,
+          statusCode: httpMethod === 'DELETE' ? 204 : 200,
+        };
+      }
+      case 'schedule':
+        return { kind: 'schedule', cron: cron.trim() || '0 0 9 * * *' };
+      case 'webhook': {
+        const raw = webhookPath.trim();
+        return {
+          kind: 'webhook',
+          webhookPath: raw ? (raw.startsWith('/') ? raw : `/${raw}`) : `/webhooks/${cleanMethod}`,
+        };
+      }
+      case 'entityEvent':
+        return {
+          kind: 'entityEvent',
+          eventEntity: selectedBoundEntity?.name || entities[0]?.name || '',
+          eventType,
+        };
+      default:
+        return { kind: 'internal' };
+    }
+  };
 
-  const createBlank = (e: React.FormEvent) => {
+  const handleSubmitOperation = (e: React.FormEvent) => {
     e.preventDefault();
-    const resolvedName =
-      name.trim() || (trigger === 'trigger.entity' && entity ? `On ${entity} ${event}` : 'Untitled workflow');
+    if (!selectedService) return;
+    const rawName = methodName.trim() || 'customAction';
+    const cleanMethod = toMethodName(rawName);
+    const exposure = buildExposure(cleanMethod);
 
-    const initialConfig: Partial<NodeConfig> = {};
-    if (trigger === 'trigger.entity') {
-      initialConfig.entity = entity;
-      initialConfig.event = event;
-    } else if (trigger === 'trigger.manual') {
-      const cleanPath = slugifyPath(apiPath.trim() || name.trim()) || 'run-workflow';
-      initialConfig.path = cleanPath;
-    } else if (trigger === 'trigger.schedule') {
-      initialConfig.cron = cron.trim() || '0 0 9 * * *';
-    } else if (trigger === 'trigger.webhook') {
-      const raw = webhookPath.trim();
-      initialConfig.path = raw ? (raw.startsWith('/') ? raw : `/${raw}`) : '/webhooks/incoming';
+    const params: MethodParam[] = [];
+    if (exposure.kind === 'rest' && selectedBoundEntity && includeIdParam) {
+      const pkType = selectedBoundEntity.attributes.find((a) => a.primaryKey)?.type || 'Long';
+      params.push({ name: 'id', type: pkType, source: 'path', required: true });
+    } else if (exposure.kind === 'entityEvent' && exposure.eventEntity) {
+      params.push({ name: 'record', type: exposure.eventEntity, source: 'internal', required: true });
     }
 
-    createWorkflow(resolvedName, trigger, initialConfig);
+    const returnType =
+      selectedBoundEntity && exposure.kind === 'rest' && httpMethod !== 'DELETE'
+        ? `${selectedBoundEntity.name}ResponseDto`
+        : 'void';
+
+    const op = buildCustomOperation({
+      service: selectedService,
+      name: cleanMethod,
+      methodName: cleanMethod,
+      exposure,
+      params,
+      returnType,
+      readOnly: exposure.kind === 'rest' && httpMethod === 'GET',
+      entity: selectedBoundEntity,
+    });
+    addOperationToService(selectedService.id, op);
+    showToast(`Added ${selectedService.name}.${cleanMethod}()`, 'success');
+    setPanel(null);
+    onClose();
+  };
+
+  const handleSubmitStandaloneService = (e: React.FormEvent) => {
+    e.preventDefault();
+    const rawSvc = newServiceName.trim() || 'ApplicationService';
+    const base = newServiceBasePath.trim() || standaloneBasePath(rawSvc);
+    const serviceId = createStandaloneService(rawSvc, base);
+    const createdSvc = useWorkflowStore.getState().services.find((s) => s.id === serviceId);
+    if (createdSvc) {
+      const cleanMethod = toMethodName(firstMethodName.trim() || 'execute');
+      const op = buildCustomOperation({
+        service: createdSvc,
+        name: cleanMethod,
+        methodName: cleanMethod,
+        exposure: {
+          kind: 'rest',
+          httpMethod: 'POST',
+          subPath: `/${cleanMethod}`,
+          statusCode: 200,
+        },
+        params: [],
+        returnType: 'Map<String, Object>',
+      });
+      addOperationToService(serviceId, op);
+      showToast(`Created ${createdSvc.name}`, 'success');
+    }
     setPanel(null);
     onClose();
   };
@@ -202,17 +305,19 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
       }}
       className="m-auto max-h-[90vh] w-[min(58rem,calc(100vw-2rem))] overflow-hidden rounded-xl border border-border bg-surface p-0 text-content shadow-2xl"
     >
-      <div className="flex h-[min(820px,88vh)] max-h-[90vh] flex-col">
+      <div className="flex h-[min(800px,88vh)] max-h-[90vh] flex-col">
         <div className="flex shrink-0 items-center justify-between border-b border-border px-5 py-3.5">
           <div>
             <h2 id="new-wf-title" className="text-base font-semibold text-content">
-              New workflow
+              {mode === 'service' ? 'New Application Service' : 'Add Service Method'}
             </h2>
-            {initialEntity && (
-              <p className="mt-0.5 text-xs text-muted">
-                Pre-bound to ERD entity <strong className="text-content">{initialEntity}</strong>
-              </p>
-            )}
+            <p className="mt-0.5 text-xs text-muted">
+              {mode === 'service'
+                ? 'Create a standalone orchestration service (e.g. CheckoutService, ReportingService).'
+                : selectedService
+                  ? `Adding a custom operation to ${selectedService.name}`
+                  : 'Add custom REST endpoints, internal methods, schedules, or event listeners.'}
+            </p>
           </div>
           <button
             type="button"
@@ -224,192 +329,240 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
           </button>
         </div>
 
-        <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto md:grid-cols-[320px_1fr] md:overflow-hidden">
-          {/* Left column: Start blank */}
-          <form
-            onSubmit={createBlank}
-            className="scroll-thin space-y-4 overflow-y-auto border-b border-border p-5 md:border-b-0 md:border-r"
-          >
-            <h3 className="text-sm font-semibold text-content">Start blank</h3>
-
-            <div>
-              <label className="field-label mb-1.5 block" htmlFor="wf-name">
-                Name
-              </label>
-              <input
-                id="wf-name"
-                autoFocus
-                className="input"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder={suggestedName}
-              />
+        <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto md:grid-cols-[340px_1fr] md:overflow-hidden">
+          {/* Left column: Add Method OR New Application Service */}
+          <div className="scroll-thin space-y-4 overflow-y-auto border-b border-border p-5 md:border-b-0 md:border-r">
+            <div className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-surface-2 p-1" role="tablist" aria-label="Creation mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'operation'}
+                disabled={enabledServices.length === 0}
+                onClick={() => setMode('operation')}
+                className={`flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium transition-colors disabled:opacity-45 ${
+                  mode === 'operation' ? 'bg-surface text-accent shadow-xs' : 'text-muted hover:text-content'
+                }`}
+              >
+                <Layers size={13} aria-hidden="true" />
+                <span>Add Method</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'service'}
+                onClick={() => setMode('service')}
+                className={`flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
+                  mode === 'service' ? 'bg-surface text-accent shadow-xs' : 'text-muted hover:text-content'
+                }`}
+              >
+                <Box size={13} aria-hidden="true" />
+                <span>New Service</span>
+              </button>
             </div>
 
-            <fieldset>
-              <legend className="field-label mb-1.5">Starts when</legend>
-              <div className="space-y-1.5">
-                {NODE_DEFS.filter((d) => isTrigger(d.kind)).map((d) => {
-                  const Icon = ICONS[d.icon];
-                  const on = trigger === d.kind;
-                  return (
-                    <label
-                      key={d.kind}
-                      className={`flex cursor-pointer items-start gap-2.5 rounded-md border p-2.5 transition-colors ${
-                        on ? 'border-accent bg-accent/10' : 'border-border hover:bg-surface-hover'
-                      }`}
-                    >
+            {mode === 'operation' && selectedService ? (
+              <form onSubmit={handleSubmitOperation} className="space-y-3.5">
+                <div>
+                  <label className="field-label mb-1 block" htmlFor="op-service">
+                    Target Service
+                  </label>
+                  <select
+                    id="op-service"
+                    className="select !py-1.5 !text-xs"
+                    value={selectedService.id}
+                    onChange={(e) => {
+                      setTargetServiceId(e.target.value);
+                      const next = enabledServices.find((s) => s.id === e.target.value);
+                      if (next?.entityName) setRecipeEntityOverride(next.entityName);
+                    }}
+                  >
+                    {enabledServices.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} {s.basePath ? `(${s.basePath})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="field-label mb-1 block" htmlFor="op-method-name">
+                    Method Name
+                  </label>
+                  <input
+                    id="op-method-name"
+                    autoFocus
+                    className="input font-mono !text-xs"
+                    value={methodName}
+                    onChange={(e) => setMethodName(e.target.value)}
+                    placeholder="e.g. cancelOrder, approveRefund"
+                  />
+                </div>
+
+                <div>
+                  <label className="field-label mb-1 block" htmlFor="op-exposure">
+                    Exposure
+                  </label>
+                  <select
+                    id="op-exposure"
+                    className="select !py-1.5 !text-xs"
+                    value={exposureKind}
+                    onChange={(e) => setExposureKind(e.target.value as ExposureKind)}
+                  >
+                    <option value="rest">REST Endpoint ({selectedService.basePath || '/api/...'})</option>
+                    <option value="internal">Internal Service Method (no REST route)</option>
+                    <option value="schedule">Scheduled Job (@Scheduled)</option>
+                    <option value="webhook">Webhook Endpoint (POST)</option>
+                    <option value="entityEvent">Entity Lifecycle Event</option>
+                  </select>
+                </div>
+
+                {exposureKind === 'rest' && (
+                  <div className="space-y-2.5 rounded-lg border border-border bg-surface-2/60 p-3">
+                    <div className="flex gap-1.5">
+                      <select
+                        aria-label="HTTP method"
+                        className="select !w-24 !bg-surface !py-1.5 font-mono !text-xs font-semibold"
+                        value={httpMethod}
+                        onChange={(e) => setHttpMethod(e.target.value as HttpMethod)}
+                      >
+                        {(['POST', 'GET', 'PUT', 'PATCH', 'DELETE'] as const).map((m) => (
+                          <option key={m} value={m}>{m}</option>
+                        ))}
+                      </select>
                       <input
-                        type="radio"
-                        name="trigger"
-                        className="sr-only"
-                        checked={on}
-                        onChange={() => setTrigger(d.kind)}
+                        aria-label="Sub-path"
+                        className="input flex-1 !bg-surface !py-1.5 font-mono !text-xs"
+                        value={subPath}
+                        onChange={(e) => setSubPath(e.target.value)}
+                        placeholder={
+                          selectedBoundEntity && includeIdParam
+                            ? `/{id}/${toMethodName(methodName || 'action')}`
+                            : `/${toMethodName(methodName || 'action')}`
+                        }
                       />
-                      <Icon
-                        size={16}
-                        className={on ? 'mt-0.5 shrink-0 text-accent' : 'mt-0.5 shrink-0 text-muted'}
-                        aria-hidden="true"
-                      />
-                      <span>
-                        <span className="block text-sm font-medium text-content">{d.label}</span>
-                        <span className="block text-xs text-muted">{d.description}</span>
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-            </fieldset>
-
-            {/* Inline trigger configuration */}
-            <div className="space-y-3 rounded-lg border border-border bg-surface-2/60 p-3">
-              <div className="text-[0.68rem] font-semibold uppercase tracking-wider text-subtle">
-                Trigger setup
-              </div>
-
-              {trigger === 'trigger.entity' && (
-                <>
-                  <div>
-                    <label className="field-label mb-1 block" htmlFor="wf-trigger-entity">
-                      Target entity
-                    </label>
-                    <select
-                      id="wf-trigger-entity"
-                      className="select !bg-surface !py-1.5 !text-xs"
-                      value={entity}
-                      onChange={(e) => {
-                        setEntity(e.target.value);
-                        if (e.target.value) setRecipeEntityOverride(e.target.value);
-                      }}
-                    >
-                      <option value="">Select an entity…</option>
-                      {entity && !erdMap.has(entity) && <option value={entity}>{entity} (missing)</option>}
-                      {entities.map((ent) => (
-                        <option key={ent.name} value={ent.name}>
-                          {ent.name}
-                        </option>
-                      ))}
-                    </select>
-                    {entities.length === 0 && (
-                      <p className="mt-1 text-[0.7rem] text-muted">
-                        No ERD entities yet — add one in ERD Designer or pick a template on the right.
-                      </p>
+                    </div>
+                    {selectedBoundEntity && (
+                      <label className="flex cursor-pointer items-center gap-2 text-xs text-content">
+                        <input
+                          type="checkbox"
+                          checked={includeIdParam}
+                          onChange={(e) => setIncludeIdParam(e.target.checked)}
+                          className="h-3.5 w-3.5 accent-accent"
+                        />
+                        <span>Pre-load <code className="font-mono text-[0.7rem]">{selectedBoundEntity.name}</code> by <code className="font-mono text-[0.7rem]">{'{id}'}</code></span>
+                      </label>
                     )}
                   </div>
-                  <div>
-                    <label className="field-label mb-1 block" htmlFor="wf-trigger-event">
-                      Event
-                    </label>
-                    <select
-                      id="wf-trigger-event"
-                      className="select !bg-surface !py-1.5 !text-xs"
-                      value={event}
-                      onChange={(e) => setEvent(e.target.value as 'created' | 'updated' | 'deleted')}
-                    >
-                      <option value="created">When created</option>
-                      <option value="updated">When updated</option>
-                      <option value="deleted">When deleted</option>
-                    </select>
-                  </div>
-                </>
-              )}
+                )}
 
-              {trigger === 'trigger.manual' && (
-                <div>
-                  <label className="field-label mb-1 block" htmlFor="wf-trigger-path">
-                    Endpoint path
-                  </label>
-                  <div className="flex items-center overflow-hidden rounded-md border border-border bg-surface focus-within:border-border-focus">
-                    <span className="shrink-0 border-r border-border bg-surface-2 px-2 py-1.5 font-mono text-[0.68rem] text-subtle">
-                      /api/workflows/
-                    </span>
+                {exposureKind === 'schedule' && (
+                  <div className="space-y-2 rounded-lg border border-border bg-surface-2/60 p-3">
+                    <div className="flex flex-wrap gap-1">
+                      {CRON_PRESETS.map((p) => (
+                        <button
+                          key={p.cron}
+                          type="button"
+                          onClick={() => setCron(p.cron)}
+                          className={`rounded border px-2 py-0.5 text-[0.68rem] font-medium ${
+                            cron === p.cron
+                              ? 'border-accent bg-accent/15 text-accent'
+                              : 'border-border bg-surface text-muted hover:text-content'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
                     <input
-                      id="wf-trigger-path"
-                      className="min-w-0 flex-1 bg-transparent px-2 py-1.5 font-mono text-xs text-content outline-none placeholder:text-subtle"
-                      value={apiPath}
-                      onChange={(e) => setApiPath(e.target.value)}
-                      placeholder={slugifyPath(name) || 'run-workflow'}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {trigger === 'trigger.schedule' && (
-                <div className="space-y-2">
-                  <div className="flex flex-wrap gap-1">
-                    {CRON_PRESETS.map((p) => (
-                      <button
-                        key={p.cron}
-                        type="button"
-                        onClick={() => setCron(p.cron)}
-                        className={`rounded border px-2 py-0.5 text-[0.68rem] font-medium transition-colors ${
-                          cron === p.cron
-                            ? 'border-accent bg-accent/15 text-accent'
-                            : 'border-border bg-surface text-muted hover:text-content'
-                        }`}
-                      >
-                        {p.label}
-                      </button>
-                    ))}
-                  </div>
-                  <div>
-                    <label className="field-label mb-1 block" htmlFor="wf-trigger-cron">
-                      Cron expression (6 fields)
-                    </label>
-                    <input
-                      id="wf-trigger-cron"
+                      aria-label="Cron expression"
                       className="input !bg-surface !py-1.5 font-mono !text-xs"
                       value={cron}
                       onChange={(e) => setCron(e.target.value)}
-                      placeholder="0 0 9 * * *"
                     />
-                    <p className="mt-1 text-[0.68rem] text-muted">{describeCron(cron)}</p>
+                    <p className="text-[0.68rem] text-muted">{describeCron(cron)}</p>
                   </div>
-                </div>
-              )}
+                )}
 
-              {trigger === 'trigger.webhook' && (
+                {exposureKind === 'webhook' && (
+                  <div className="rounded-lg border border-border bg-surface-2/60 p-3">
+                    <label className="field-label mb-1 block" htmlFor="op-webhook-path">Webhook path</label>
+                    <input
+                      id="op-webhook-path"
+                      className="input !bg-surface !py-1.5 font-mono !text-xs"
+                      value={webhookPath}
+                      onChange={(e) => setWebhookPath(e.target.value)}
+                      placeholder="/webhooks/payment"
+                    />
+                  </div>
+                )}
+
+                {exposureKind === 'entityEvent' && (
+                  <div className="rounded-lg border border-border bg-surface-2/60 p-3">
+                    <label className="field-label mb-1 block" htmlFor="op-event-type">Trigger when record is</label>
+                    <select
+                      id="op-event-type"
+                      className="select !bg-surface !py-1.5 !text-xs"
+                      value={eventType}
+                      onChange={(e) => setEventType(e.target.value as 'created' | 'updated' | 'deleted')}
+                    >
+                      <option value="created">Created (after insert)</option>
+                      <option value="updated">Updated (after update)</option>
+                      <option value="deleted">Deleted (after delete)</option>
+                    </select>
+                  </div>
+                )}
+
+                <button type="submit" data-testid="confirm-add-operation" className="btn btn-accent w-full">
+                  Add Method to {selectedService.name}
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleSubmitStandaloneService} className="space-y-3.5">
                 <div>
-                  <label className="field-label mb-1 block" htmlFor="wf-trigger-webhook">
-                    Webhook path
+                  <label className="field-label mb-1 block" htmlFor="new-svc-name">
+                    Service Name
                   </label>
                   <input
-                    id="wf-trigger-webhook"
-                    className="input !bg-surface !py-1.5 font-mono !text-xs"
-                    value={webhookPath}
-                    onChange={(e) => setWebhookPath(e.target.value)}
-                    placeholder="/webhooks/payment"
+                    id="new-svc-name"
+                    autoFocus
+                    className="input font-mono !text-xs"
+                    value={newServiceName}
+                    onChange={(e) => setNewServiceName(e.target.value)}
+                    placeholder="e.g. CheckoutService, ReportingService"
                   />
                 </div>
-              )}
-            </div>
+                <div>
+                  <label className="field-label mb-1 block" htmlFor="new-svc-path">
+                    Controller Base Path
+                  </label>
+                  <input
+                    id="new-svc-path"
+                    className="input font-mono !text-xs"
+                    value={newServiceBasePath}
+                    onChange={(e) => setNewServiceBasePath(e.target.value)}
+                    placeholder={standaloneBasePath(newServiceName || 'CheckoutService')}
+                  />
+                </div>
+                <div>
+                  <label className="field-label mb-1 block" htmlFor="new-svc-op">
+                    First Operation Name
+                  </label>
+                  <input
+                    id="new-svc-op"
+                    className="input font-mono !text-xs"
+                    value={firstMethodName}
+                    onChange={(e) => setFirstMethodName(e.target.value)}
+                    placeholder="checkout"
+                  />
+                </div>
+                <button type="submit" data-testid="confirm-create-service" className="btn btn-accent w-full">
+                  Create Application Service
+                </button>
+              </form>
+            )}
+          </div>
 
-            <button type="submit" className="btn btn-accent w-full">
-              Create workflow
-            </button>
-          </form>
-
-          {/* Right column: Entity-Aware Recipes + Built-in Templates (or Template Mapping view) */}
+          {/* Right column: Entity-Aware Recipes + Starter Templates */}
           <div className="scroll-thin min-h-0 space-y-5 overflow-y-auto p-5">
             {mappingTemplate ? (
               <div data-testid="template-entity-mapping" className="space-y-4">
@@ -430,8 +583,7 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
                     Map entities for &ldquo;{mappingTemplate.name}&rdquo;
                   </h3>
                   <p className="mt-1 text-xs text-muted">
-                    Reuse your existing ERD entities instead of creating duplicates. Any missing fields required by the
-                    workflow will be appended cleanly to the mapped entity.
+                    Reuse existing ERD entities instead of creating duplicates. Missing fields are appended cleanly.
                   </p>
                 </div>
 
@@ -445,17 +597,11 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
                       ? req.attributes.filter((a) => !a.primaryKey && !existingAttrs.has(a.name))
                       : [];
                     return (
-                      <div
-                        key={req.name}
-                        className="rounded-lg border border-border bg-surface-2/60 p-3 text-xs"
-                      >
+                      <div key={req.name} className="rounded-lg border border-border bg-surface-2/60 p-3 text-xs">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5">
                             <Database size={13} className="text-accent" aria-hidden="true" />
                             <span className="font-semibold text-content">{req.name}</span>
-                            <span className="text-[0.68rem] text-subtle">
-                              ({req.attributes.length} fields)
-                            </span>
                           </div>
                           <select
                             aria-label={`Map template entity ${req.name}`}
@@ -475,17 +621,13 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
                         </div>
                         <div className="mt-2 text-[0.68rem] text-muted">
                           {selectedTarget === CREATE_NEW_ENTITY ? (
-                            <span>Will add a new {req.name} entity to your ERD.</span>
+                            <span>Will add a new {req.name} entity and {req.name}Service.</span>
                           ) : fieldsToAdd.length === 0 ? (
-                            <span className="text-success">
-                              All required fields already exist on {selectedTarget}.
-                            </span>
+                            <span className="text-success">All required fields already exist on {selectedTarget}.</span>
                           ) : (
                             <span>
                               Will append {fieldsToAdd.length} field(s) to <strong>{selectedTarget}</strong>:{' '}
-                              <code className="font-mono text-content">
-                                {fieldsToAdd.map((f) => f.name).join(', ')}
-                              </code>
+                              <code className="font-mono text-content">{fieldsToAdd.map((f) => f.name).join(', ')}</code>
                             </span>
                           )}
                         </div>
@@ -495,18 +637,10 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
                 </div>
 
                 <div className="flex justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setMappingTemplate(null)}
-                    className="btn btn-secondary btn-sm"
-                  >
+                  <button type="button" onClick={() => setMappingTemplate(null)} className="btn btn-secondary btn-sm">
                     Cancel
                   </button>
-                  <button
-                    type="button"
-                    onClick={confirmMappedTemplate}
-                    className="btn btn-accent btn-sm"
-                  >
+                  <button type="button" onClick={confirmMappedTemplate} className="btn btn-accent btn-sm">
                     Apply with mapping
                     <ArrowRight size={13} aria-hidden="true" />
                   </button>
@@ -514,14 +648,13 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
               </div>
             ) : (
               <>
-                {/* Entity-Aware Recipes generated directly from the user's ERD schema */}
                 {activeRecipeEntity && entityRecipes.length > 0 && (
                   <section data-testid="entity-recipes-section" className="space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5">
                         <Sparkles size={14} className="text-accent" aria-hidden="true" />
                         <h3 className="text-sm font-semibold text-content">
-                          Recipes for {activeRecipeEntity.name}
+                          Service Recipes for {activeRecipeEntity.name}
                         </h3>
                       </div>
                       {entities.length > 1 && (
@@ -545,8 +678,7 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
                       )}
                     </div>
                     <p className="text-xs text-muted">
-                      Tailored to your <strong className="text-content">{activeRecipeEntity.name}</strong> schema
-                      (fields, enums, dates &amp; relationships) — zero extra entities added.
+                      Adds a pre-wired method straight into <strong className="text-content">{activeRecipeEntity.name}Service</strong> using your entity&apos;s actual fields and enums.
                     </p>
                     <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
                       {entityRecipes.map((recipe) => (
@@ -559,37 +691,34 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
                               {recipe.badge}
                             </span>
                             <span className="font-mono text-[0.64rem] text-subtle">
-                              {activeRecipeEntity.name}
+                              {activeRecipeEntity.name}Service
                             </span>
                           </div>
                           <h4 className="text-xs font-semibold text-content">{recipe.title}</h4>
                           <p className="mt-1 flex-1 text-[0.72rem] leading-relaxed text-muted">
                             {recipe.description}
                           </p>
-                          <div className="mt-2 flex flex-wrap gap-1">
-                            {recipe.highlights.map((h) => (
-                              <span
-                                key={h}
-                                className="rounded bg-surface px-1.5 py-0.5 text-[0.63rem] text-muted"
-                              >
-                                {h}
-                              </span>
-                            ))}
-                          </div>
                           <div className="mt-2.5 flex justify-end">
                             <button
                               type="button"
                               aria-label={`Use recipe ${recipe.title}`}
                               onClick={() => {
                                 const { workflow } = recipe.build();
-                                addWorkflow(workflow);
-                                showToast(`Created "${workflow.name}" for ${activeRecipeEntity.name}`, 'success');
+                                const targetSvc = services.find(
+                                  (s) => s.kind === 'entity' && s.entityName === activeRecipeEntity.name && s.enabled,
+                                );
+                                if (targetSvc) {
+                                  addOperationToService(targetSvc.id, workflow);
+                                } else {
+                                  addWorkflow(workflow);
+                                }
+                                showToast(`Added "${workflow.name}" to ${activeRecipeEntity.name}Service`, 'success');
                                 setPanel(null);
                                 onClose();
                               }}
                               className="btn btn-accent btn-sm !py-1"
                             >
-                              Use recipe <ArrowRight size={12} aria-hidden="true" />
+                              Add to service <ArrowRight size={12} aria-hidden="true" />
                             </button>
                           </div>
                         </article>
@@ -598,34 +727,21 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
                   </section>
                 )}
 
-                {/* Built-in full templates */}
                 <section className="space-y-2.5">
                   <div>
-                    <h3 className="text-sm font-semibold text-content">Start from a template</h3>
+                    <h3 className="text-sm font-semibold text-content">Starter Application Service Templates</h3>
                     <p className="mt-0.5 text-xs text-muted">
-                      Fully configured, tested flows. Reuse matching ERD entities or map template roles to your
-                      existing entities.
+                      Multi-step domain flows ready to map onto your ERD entities.
                     </p>
                   </div>
                   <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
                     {WORKFLOW_TEMPLATES.map((t) => {
                       const matchedEntities: string[] = [];
                       const addedEntities: string[] = [];
-                      const addedFields: string[] = [];
-
                       for (const req of t.entities) {
-                        const existing = erdMap.get(req.name);
-                        if (!existing) {
-                          addedEntities.push(req.name);
-                        } else {
-                          matchedEntities.push(req.name);
-                          const existingAttrs = new Set(existing.attributes.map((a) => a.name));
-                          for (const a of req.attributes) {
-                            if (!existingAttrs.has(a.name)) addedFields.push(`${req.name}.${a.name}`);
-                          }
-                        }
+                        if (erdMap.has(req.name)) matchedEntities.push(req.name);
+                        else addedEntities.push(req.name);
                       }
-
                       const steps = t.build().nodes.length;
                       const canMapToExisting = entities.length > 0 && addedEntities.length > 0;
                       return (
@@ -641,40 +757,20 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
                           </div>
                           <h4 className="text-sm font-semibold text-content">{t.name}</h4>
                           <p className="mt-1 flex-1 text-xs leading-relaxed text-muted">{t.description}</p>
-                          <div className="mt-2 flex flex-wrap gap-1">
-                            {t.highlights.map((h) => (
-                              <span
-                                key={h}
-                                className="rounded bg-surface-3 px-1.5 py-0.5 text-[0.65rem] text-muted"
-                              >
-                                {h}
-                              </span>
-                            ))}
-                          </div>
-
-                          {/* Clear ERD impact breakdown */}
-                          <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-border/70 pt-2 text-[0.66rem]">
+                          <div className="mt-2 flex flex-wrap gap-1.5 border-t border-border/70 pt-2 text-[0.66rem]">
                             {matchedEntities.length > 0 && (
                               <span className="inline-flex items-center gap-1 rounded border border-success/35 bg-success/10 px-1.5 py-0.5 font-medium text-success">
                                 <Check size={10} aria-hidden="true" />
-                                Matches: {matchedEntities.join(', ')}
+                                Uses: {matchedEntities.join(', ')}
                               </span>
                             )}
                             {addedEntities.length > 0 && (
                               <span className="inline-flex items-center gap-1 rounded border border-accent/35 bg-accent/10 px-1.5 py-0.5 font-medium text-accent">
                                 <Plus size={10} aria-hidden="true" />
-                                Adds entities: {addedEntities.join(', ')}
-                              </span>
-                            )}
-                            {addedFields.length > 0 && (
-                              <span className="inline-flex items-center gap-1 rounded border border-warning/35 bg-warning/10 px-1.5 py-0.5 font-medium text-warning">
-                                <Database size={10} aria-hidden="true" />
-                                Adds fields: {addedFields.slice(0, 3).join(', ')}
-                                {addedFields.length > 3 ? ` +${addedFields.length - 3}` : ''}
+                                Adds: {addedEntities.join(', ')}
                               </span>
                             )}
                           </div>
-
                           <div className="mt-3 flex items-center justify-end gap-1.5">
                             {canMapToExisting && (
                               <button

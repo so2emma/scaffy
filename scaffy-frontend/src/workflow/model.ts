@@ -22,7 +22,7 @@ export interface MethodParam {
   /** Java type name, e.g. Long, UUID, String, OrderRequestDto, Pageable, OrderStatus. */
   type: string;
   /** Where the controller binds this parameter when exposed over REST. */
-  source?: 'path' | 'query' | 'body' | 'pageable';
+  source?: 'path' | 'query' | 'body' | 'pageable' | 'internal';
   required?: boolean;
 }
 

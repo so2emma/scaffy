@@ -1,11 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, ArrowUpRight, Braces, Check, Code2, Copy, Database, Plus, Trash2, X } from 'lucide-react';
-import type { NodeConfig, WFNode } from '../../workflow/model';
+import type {
+  CustomDtoField,
+  ExposureKind,
+  HttpMethod,
+  MethodParam,
+  NodeConfig,
+  OperationExposure,
+  WFNode,
+  Workflow,
+} from '../../workflow/model';
 import {
   CATEGORY_META,
   FILTER_OPS,
   NODE_DEFS,
+  describeCron,
   getNodeDef,
   isTrigger,
   opTakesValue,
@@ -22,7 +32,11 @@ import {
   type ScopeVar,
 } from '../../workflow/graph';
 import { generateStepSnippet } from '../../workflow/codegen/springBoot';
-import useWorkflowStore, { collectStateMachines, useActiveWorkflow } from '../../store/useWorkflowStore';
+import useWorkflowStore, {
+  collectStateMachines,
+  useActiveService,
+  useActiveWorkflow,
+} from '../../store/useWorkflowStore';
 import { useDiagramStore } from '../../store/useDiagramStore';
 import { CodeHighlight } from './CodeHighlight';
 import { IssueQuickFixBar } from './IssueQuickFixBar';
@@ -728,39 +742,98 @@ function FieldEditor({ field, nodeKind, config, set, entities, scope, vars, stat
           <span>{field.help || field.label}</span>
         </label>
       );
-    case 'serviceCall': {
-      const args = config.callArgs ?? [];
-      return (
-        <div className="space-y-2">
-          <input
-            aria-label="Target service ID"
-            className="input !py-1.5 !text-xs font-mono"
-            value={config.targetServiceId ?? ''}
-            placeholder="Select service…"
-            onChange={(e) => set({ targetServiceId: e.target.value })}
-          />
-          <input
-            aria-label="Target operation ID"
-            className="input !py-1.5 !text-xs font-mono"
+    case 'serviceCall':
+      return <ServiceCallEditor config={config} set={set} vars={vars} />;
+  }
+}
+
+const ServiceCallEditor: React.FC<{
+  config: NodeConfig;
+  set: (patch: Partial<NodeConfig>) => void;
+  vars: VarOption[];
+}> = ({ config, set, vars }) => {
+  const services = useWorkflowStore((s) => s.services);
+  const workflows = useWorkflowStore((s) => s.workflows);
+  const enabledServices = services.filter((s) => s.enabled);
+  const targetOps = workflows.filter((w) => w.serviceId === config.targetServiceId && w.enabled);
+  const selectedOp = targetOps.find((w) => w.id === config.targetOperationId);
+  const args = config.callArgs ?? [];
+
+  const selectService = (serviceId: string) => {
+    const firstOp = workflows.find((w) => w.serviceId === serviceId && w.enabled);
+    set({
+      targetServiceId: serviceId,
+      targetOperationId: firstOp?.id ?? '',
+      callArgs: (firstOp?.params ?? []).map((p) => ({ name: p.name, value: '' })),
+    });
+  };
+
+  const selectOperation = (operationId: string) => {
+    const op = workflows.find((w) => w.id === operationId);
+    set({
+      targetOperationId: operationId,
+      callArgs: (op?.params ?? []).map((p) => ({ name: p.name, value: '' })),
+    });
+  };
+
+  return (
+    <div className="space-y-2.5">
+      <div>
+        <label className="mb-1 block text-[0.65rem] font-medium uppercase tracking-wider text-subtle" htmlFor="svc-call-target">
+          Target Service
+        </label>
+        <select
+          id="svc-call-target"
+          className="select !py-1.5 !text-xs"
+          value={config.targetServiceId ?? ''}
+          onChange={(e) => selectService(e.target.value)}
+        >
+          <option value="">Choose a service…</option>
+          {enabledServices.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name} ({s.kind === 'entity' ? 'Entity' : 'App'})
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {config.targetServiceId && (
+        <div>
+          <label className="mb-1 block text-[0.65rem] font-medium uppercase tracking-wider text-subtle" htmlFor="svc-call-op">
+            Target Method
+          </label>
+          <select
+            id="svc-call-op"
+            className="select !py-1.5 font-mono !text-xs"
             value={config.targetOperationId ?? ''}
-            placeholder="Select operation…"
-            onChange={(e) => set({ targetOperationId: e.target.value })}
-          />
+            onChange={(e) => selectOperation(e.target.value)}
+          >
+            <option value="">Choose a method…</option>
+            {targetOps.map((op) => (
+              <option key={op.id} value={op.id}>
+                {op.methodName ?? op.name}({(op.params ?? []).map((p) => p.name).join(', ')}) → {op.returnType ?? 'void'}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {selectedOp && (
+        <div className="space-y-1.5 rounded-md border border-border bg-surface-2/50 p-2">
+          <div className="text-[0.65rem] font-semibold uppercase tracking-wider text-subtle">
+            Arguments
+          </div>
+          {args.length === 0 && (
+            <p className="text-[0.7rem] text-muted">No arguments required.</p>
+          )}
           {args.map((a, i) => (
-            <div key={i} className="flex gap-1.5">
-              <input
-                aria-label="Argument name"
-                className="input !w-28 !py-1.5 !text-xs font-mono"
-                value={a.name}
-                onChange={(e) =>
-                  set({
-                    callArgs: args.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)),
-                  })
-                }
-              />
-              <div className="flex-1">
+            <div key={i} className="flex items-center gap-1.5">
+              <span className="w-24 shrink-0 truncate font-mono text-[0.7rem] text-muted" title={a.name}>
+                {a.name || `arg${i + 1}`}
+              </span>
+              <div className="min-w-0 flex-1">
                 <VarInput
-                  ariaLabel="Argument value"
+                  ariaLabel={`Argument ${a.name || i + 1}`}
                   value={a.value}
                   onChange={(val) =>
                     set({
@@ -768,20 +841,391 @@ function FieldEditor({ field, nodeKind, config, set, entities, scope, vars, stat
                     })
                   }
                   options={vars}
+                  placeholder={`{{${a.name || 'value'}}}`}
                 />
               </div>
               <RowButton
-                label="Remove argument"
+                label={`Remove argument ${a.name}`}
                 onClick={() => set({ callArgs: args.filter((_, j) => j !== i) })}
               />
             </div>
           ))}
           <AddRow onClick={() => set({ callArgs: [...args, { name: '', value: '' }] })}>Add argument</AddRow>
         </div>
+      )}
+    </div>
+  );
+};
+
+const PARAM_SOURCES: { value: MethodParam['source']; label: string }[] = [
+  { value: 'path', label: '@PathVariable' },
+  { value: 'query', label: '@RequestParam' },
+  { value: 'body', label: '@RequestBody' },
+  { value: 'pageable', label: 'Pageable' },
+  { value: 'internal', label: 'Internal arg' },
+];
+
+const SIMPLE_JAVA_TYPES = ['String', 'Long', 'Integer', 'BigDecimal', 'Double', 'Boolean', 'LocalDate', 'LocalDateTime', 'UUID'];
+
+const MethodSignatureEditor: React.FC<{
+  wf: Workflow;
+  entities: ErdEntity[];
+}> = ({ wf, entities }) => {
+  const activeService = useActiveService();
+  const updateSignature = useWorkflowStore((s) => s.updateOperationSignature);
+  const exp: OperationExposure = wf.exposure ?? { kind: 'rest', httpMethod: 'POST', subPath: '', statusCode: 200 };
+  const params = wf.params ?? [];
+  const customFields = wf.customInputFields ?? [];
+
+  const boundEntityName = activeService?.entityName;
+  const returnPresets = useMemo(() => {
+    const base = ['void'];
+    if (boundEntityName) {
+      base.push(
+        `${boundEntityName}ResponseDto`,
+        `Page<${boundEntityName}ResponseDto>`,
+        `List<${boundEntityName}ResponseDto>`,
       );
     }
-  }
-}
+    for (const e of entities) {
+      if (e.name !== boundEntityName) {
+        base.push(`${e.name}ResponseDto`);
+      }
+    }
+    base.push('Map<String, Object>', 'String', 'Long', 'Boolean', 'BigDecimal');
+    return Array.from(new Set(base));
+  }, [boundEntityName, entities]);
+
+  const setExp = (patch: Partial<OperationExposure>) => {
+    updateSignature(wf.id, { exposure: { ...exp, ...patch } });
+  };
+
+  return (
+    <div data-testid="method-signature-editor" className="space-y-4">
+      {/* Method name + exposure kind */}
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <label className="field-label mb-1 block" htmlFor="sig-method-name">
+            Java Method
+          </label>
+          <input
+            id="sig-method-name"
+            className="input !py-1.5 font-mono !text-xs"
+            value={wf.methodName ?? wf.name}
+            onChange={(e) => updateSignature(wf.id, { methodName: e.target.value, name: e.target.value })}
+            placeholder="cancelOrder"
+          />
+        </div>
+        <div>
+          <label className="field-label mb-1 block" htmlFor="sig-exposure-kind">
+            Exposed As
+          </label>
+          <select
+            id="sig-exposure-kind"
+            className="select !py-1.5 !text-xs"
+            value={exp.kind}
+            onChange={(e) => {
+              const kind = e.target.value as ExposureKind;
+              if (kind === 'rest') setExp({ kind, httpMethod: exp.httpMethod ?? 'POST', subPath: exp.subPath ?? '', statusCode: exp.statusCode ?? 200 });
+              else if (kind === 'schedule') setExp({ kind, cron: exp.cron || '0 0 9 * * *' });
+              else if (kind === 'webhook') setExp({ kind, webhookPath: exp.webhookPath || `/webhooks/${wf.methodName ?? 'hook'}` });
+              else if (kind === 'entityEvent') setExp({ kind, eventEntity: exp.eventEntity || boundEntityName || entities[0]?.name || '', eventType: exp.eventType || 'created' });
+              else setExp({ kind: 'internal' });
+            }}
+          >
+            <option value="rest">REST Endpoint</option>
+            <option value="internal">Internal Service Method</option>
+            <option value="schedule">Scheduled (@Scheduled)</option>
+            <option value="webhook">Webhook Endpoint</option>
+            <option value="entityEvent">Entity Lifecycle Event</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Exposure-specific config */}
+      {exp.kind === 'rest' && (
+        <div className="space-y-2 rounded-md border border-border bg-surface-2/50 p-2.5">
+          <div className="text-[0.65rem] font-semibold uppercase tracking-wider text-subtle">
+            REST Route ({activeService?.basePath || '/api/service'})
+          </div>
+          <div className="flex gap-1.5">
+            <select
+              aria-label="HTTP method"
+              className="select !w-24 !bg-surface !py-1.5 font-mono !text-xs font-semibold"
+              value={exp.httpMethod ?? 'POST'}
+              onChange={(e) => setExp({ httpMethod: e.target.value as HttpMethod })}
+            >
+              {(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const).map((m) => (
+                <option key={m} value={m}>{m}</option>
+              ))}
+            </select>
+            <input
+              aria-label="Route sub-path"
+              className="input flex-1 !bg-surface !py-1.5 font-mono !text-xs"
+              value={exp.subPath ?? ''}
+              onChange={(e) => setExp({ subPath: e.target.value })}
+              placeholder="/{id}/cancel"
+            />
+            <select
+              aria-label="Success status code"
+              className="select !w-20 !bg-surface !py-1.5 font-mono !text-xs"
+              value={exp.statusCode ?? 200}
+              onChange={(e) => setExp({ statusCode: Number(e.target.value) })}
+            >
+              <option value={200}>200</option>
+              <option value={201}>201</option>
+              <option value={202}>202</option>
+              <option value={204}>204</option>
+            </select>
+          </div>
+        </div>
+      )}
+
+      {exp.kind === 'schedule' && (
+        <div className="space-y-1.5 rounded-md border border-border bg-surface-2/50 p-2.5">
+          <label className="field-label block" htmlFor="sig-cron">Cron Expression</label>
+          <input
+            id="sig-cron"
+            className="input !bg-surface !py-1.5 font-mono !text-xs"
+            value={exp.cron ?? '0 0 9 * * *'}
+            onChange={(e) => setExp({ cron: e.target.value })}
+            placeholder="0 0 9 * * *"
+          />
+          <p className="text-[0.68rem] text-muted">{describeCron(exp.cron)}</p>
+        </div>
+      )}
+
+      {exp.kind === 'webhook' && (
+        <div className="space-y-2 rounded-md border border-border bg-surface-2/50 p-2.5">
+          <div>
+            <label className="field-label mb-1 block" htmlFor="sig-hook-path">Webhook Path</label>
+            <input
+              id="sig-hook-path"
+              className="input !bg-surface !py-1.5 font-mono !text-xs"
+              value={exp.webhookPath ?? ''}
+              onChange={(e) => setExp({ webhookPath: e.target.value })}
+              placeholder="/webhooks/stripe"
+            />
+          </div>
+          <div>
+            <label className="field-label mb-1 block" htmlFor="sig-hook-secret">X-Webhook-Secret (optional)</label>
+            <input
+              id="sig-hook-secret"
+              className="input !bg-surface !py-1.5 font-mono !text-xs"
+              value={exp.webhookSecret ?? ''}
+              onChange={(e) => setExp({ webhookSecret: e.target.value })}
+              placeholder="whsec_…"
+            />
+          </div>
+        </div>
+      )}
+
+      {exp.kind === 'entityEvent' && (
+        <div className="grid grid-cols-2 gap-2 rounded-md border border-border bg-surface-2/50 p-2.5">
+          <div>
+            <label className="field-label mb-1 block" htmlFor="sig-ev-entity">Entity</label>
+            <select
+              id="sig-ev-entity"
+              className="select !bg-surface !py-1.5 !text-xs"
+              value={exp.eventEntity ?? ''}
+              onChange={(e) => setExp({ eventEntity: e.target.value })}
+            >
+              <option value="">Select…</option>
+              {entities.map((e) => (
+                <option key={e.name} value={e.name}>{e.name}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="field-label mb-1 block" htmlFor="sig-ev-type">Lifecycle Event</label>
+            <select
+              id="sig-ev-type"
+              className="select !bg-surface !py-1.5 !text-xs"
+              value={exp.eventType ?? 'created'}
+              onChange={(e) => setExp({ eventType: e.target.value as 'created' | 'updated' | 'deleted' })}
+            >
+              <option value="created">After insert</option>
+              <option value="updated">After update</option>
+              <option value="deleted">After delete</option>
+            </select>
+          </div>
+        </div>
+      )}
+
+      {/* Return type & @Transactional(readOnly) */}
+      <div className="space-y-2">
+        <div>
+          <label className="field-label mb-1 block" htmlFor="sig-return-type">Return Type</label>
+          <select
+            id="sig-return-type"
+            className="select !py-1.5 font-mono !text-xs"
+            value={returnPresets.includes(wf.returnType ?? 'void') ? (wf.returnType ?? 'void') : '__custom__'}
+            onChange={(e) => {
+              if (e.target.value !== '__custom__') updateSignature(wf.id, { returnType: e.target.value });
+            }}
+          >
+            {returnPresets.map((t) => (
+              <option key={t} value={t}>{t}</option>
+            ))}
+            {!returnPresets.includes(wf.returnType ?? 'void') && (
+              <option value="__custom__">{wf.returnType}</option>
+            )}
+          </select>
+        </div>
+
+        <label className="flex cursor-pointer items-center gap-2 text-xs text-content">
+          <input
+            type="checkbox"
+            checked={Boolean(wf.readOnly)}
+            onChange={(e) => updateSignature(wf.id, { readOnly: e.target.checked })}
+            className="h-3.5 w-3.5 rounded accent-accent"
+          />
+          <span><code className="font-mono text-[0.7rem]">@Transactional(readOnly = true)</code></span>
+        </label>
+      </div>
+
+      {/* Method Parameters */}
+      <div className="space-y-1.5">
+        <div className="field-label">Method Parameters</div>
+        {params.map((p, i) => (
+          <div key={i} className="space-y-1 rounded-md border border-border bg-surface-2/50 p-2">
+            <div className="flex items-center gap-1.5">
+              <input
+                aria-label={`Parameter ${i + 1} name`}
+                className="input !w-24 !bg-surface !py-1 font-mono !text-xs"
+                value={p.name}
+                placeholder="id"
+                onChange={(e) =>
+                  updateSignature(wf.id, {
+                    params: params.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)),
+                  })
+                }
+              />
+              <input
+                aria-label={`Parameter ${i + 1} Java type`}
+                className="input flex-1 !bg-surface !py-1 font-mono !text-xs"
+                value={p.type}
+                placeholder="Long"
+                onChange={(e) =>
+                  updateSignature(wf.id, {
+                    params: params.map((x, j) => (j === i ? { ...x, type: e.target.value } : x)),
+                  })
+                }
+              />
+              <RowButton
+                label={`Remove parameter ${p.name}`}
+                onClick={() => updateSignature(wf.id, { params: params.filter((_, j) => j !== i) })}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <select
+                aria-label={`Parameter ${i + 1} binding`}
+                className="select !bg-surface !py-1 !text-[0.7rem]"
+                value={p.source}
+                onChange={(e) =>
+                  updateSignature(wf.id, {
+                    params: params.map((x, j) => (j === i ? { ...x, source: e.target.value as MethodParam['source'] } : x)),
+                  })
+                }
+              >
+                {PARAM_SOURCES.map((s) => (
+                  <option key={s.value} value={s.value}>{s.label}</option>
+                ))}
+              </select>
+              <label className="flex shrink-0 items-center gap-1 text-[0.7rem] text-muted">
+                <input
+                  type="checkbox"
+                  checked={p.required !== false}
+                  onChange={(e) =>
+                    updateSignature(wf.id, {
+                      params: params.map((x, j) => (j === i ? { ...x, required: e.target.checked } : x)),
+                    })
+                  }
+                  className="h-3 w-3 accent-accent"
+                />
+                Required
+              </label>
+            </div>
+          </div>
+        ))}
+        <AddRow
+          onClick={() =>
+            updateSignature(wf.id, {
+              params: [...params, { name: 'param', type: 'String', source: exp.kind === 'rest' ? 'query' : 'internal', required: true }],
+            })
+          }
+        >
+          Add parameter
+        </AddRow>
+      </div>
+
+      {/* Custom Request DTO fields (for custom REST/webhook endpoints) */}
+      {(exp.kind === 'rest' || exp.kind === 'webhook') && !wf.crudRole && (
+        <div className="space-y-1.5 border-t border-border pt-3">
+          <div className="flex items-center justify-between">
+            <span className="field-label">Custom Request DTO Fields</span>
+            <span className="font-mono text-[0.62rem] text-subtle">generates *RequestDto</span>
+          </div>
+          {customFields.map((f, i) => (
+            <div key={i} className="flex items-center gap-1.5">
+              <input
+                aria-label={`DTO field ${i + 1} name`}
+                className="input !w-28 !py-1 font-mono !text-xs"
+                value={f.name}
+                placeholder="reason"
+                onChange={(e) =>
+                  updateSignature(wf.id, {
+                    customInputFields: customFields.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)),
+                  })
+                }
+              />
+              <select
+                aria-label={`DTO field ${i + 1} type`}
+                className="select flex-1 !py-1 font-mono !text-xs"
+                value={f.type}
+                onChange={(e) =>
+                  updateSignature(wf.id, {
+                    customInputFields: customFields.map((x, j) => (j === i ? { ...x, type: e.target.value as CustomDtoField['type'] } : x)),
+                  })
+                }
+              >
+                {SIMPLE_JAVA_TYPES.map((t) => (
+                  <option key={t} value={t}>{t}</option>
+                ))}
+              </select>
+              <label className="flex shrink-0 items-center gap-1 text-[0.68rem] text-muted" title="Required (@NotNull / @NotBlank)">
+                <input
+                  type="checkbox"
+                  checked={f.required}
+                  onChange={(e) =>
+                    updateSignature(wf.id, {
+                      customInputFields: customFields.map((x, j) => (j === i ? { ...x, required: e.target.checked } : x)),
+                    })
+                  }
+                  className="h-3 w-3 accent-accent"
+                />
+                Req
+              </label>
+              <RowButton
+                label={`Remove DTO field ${f.name}`}
+                onClick={() => updateSignature(wf.id, { customInputFields: customFields.filter((_, j) => j !== i) })}
+              />
+            </div>
+          ))}
+          <AddRow
+            onClick={() =>
+              updateSignature(wf.id, {
+                customInputFields: [...customFields, { name: 'reason', type: 'String', required: true }],
+              })
+            }
+          >
+            Add DTO field
+          </AddRow>
+        </div>
+      )}
+    </div>
+  );
+};
 
 /** Value editor that offers a dropdown for enum fields and booleans, but still allows variables. */
 const EnumAwareValue: React.FC<{
@@ -993,47 +1437,53 @@ export const StepInspector: React.FC<{ node: WFNode; issues: Issue[]; entities: 
           </div>
         )}
 
-        {trigger && (
-          <div>
-            <label className="field-label mb-1.5 block" htmlFor="trigger-kind">
-              Trigger type
-            </label>
-            <select
-              id="trigger-kind"
-              className="select"
-              value={node.data.kind}
-              onChange={(e) => changeTrigger(e.target.value as WFNode['data']['kind'])}
-            >
-              {NODE_DEFS.filter((d) => isTrigger(d.kind)).map((d) => (
-                <option key={d.kind} value={d.kind}>
-                  {d.label}: {d.description}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
+        {node.data.kind === 'entry.method' && wf ? (
+          <MethodSignatureEditor wf={wf} entities={entities} />
+        ) : (
+          <>
+            {trigger && (
+              <div>
+                <label className="field-label mb-1.5 block" htmlFor="trigger-kind">
+                  Trigger type
+                </label>
+                <select
+                  id="trigger-kind"
+                  className="select"
+                  value={node.data.kind}
+                  onChange={(e) => changeTrigger(e.target.value as WFNode['data']['kind'])}
+                >
+                  {NODE_DEFS.filter((d) => isTrigger(d.kind) && d.kind !== 'entry.method').map((d) => (
+                    <option key={d.kind} value={d.kind}>
+                      {d.label}: {d.description}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
-        {def.fields
-          .filter((f) => !f.showIf || f.showIf(node.data.config))
-          .map((f) => (
-            <div key={String(f.key)}>
-              <label className="field-label mb-1.5 block" htmlFor={`f-${String(f.key)}`}>
-                {f.label}
-                {f.required && <span className="text-danger"> *</span>}
-              </label>
-              <FieldEditor
-                field={f}
-                nodeKind={node.data.kind}
-                config={node.data.config}
-                set={set}
-                entities={entities}
-                scope={scope}
-                vars={vars}
-                stateMachines={stateMachines}
-              />
-              {f.help && <p className="mt-1 text-xs text-muted">{f.help}</p>}
-            </div>
-          ))}
+            {def.fields
+              .filter((f) => !f.showIf || f.showIf(node.data.config))
+              .map((f) => (
+                <div key={String(f.key)}>
+                  <label className="field-label mb-1.5 block" htmlFor={`f-${String(f.key)}`}>
+                    {f.label}
+                    {f.required && <span className="text-danger"> *</span>}
+                  </label>
+                  <FieldEditor
+                    field={f}
+                    nodeKind={node.data.kind}
+                    config={node.data.config}
+                    set={set}
+                    entities={entities}
+                    scope={scope}
+                    vars={vars}
+                    stateMachines={stateMachines}
+                  />
+                  {f.help && <p className="mt-1 text-xs text-muted">{f.help}</p>}
+                </div>
+              ))}
+          </>
+        )}
 
         {vars.length > 0 && !trigger && (
           <details className="rounded-md border border-border bg-surface-2/50 px-3 py-2 text-xs">

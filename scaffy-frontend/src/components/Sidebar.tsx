@@ -56,7 +56,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const edges = useDiagramStore((state) => state.edges);
   const validationErrors = useDiagramStore((state) => state.validationErrors);
 
-  // Subscribe to workflow changes for cloud auto-save & synced workflow runtime summary
+  // Subscribe to service & operation changes for cloud auto-save & synced runtime summary
+  const services = useWorkflowStore((state) => state.services);
   const workflows = useWorkflowStore((state) => state.workflows);
   const projectStateMachines = useWorkflowStore((state) => state.stateMachines);
   const openNewWorkflowForEntity = useWorkflowUi((state) => state.openNewWorkflowForEntity);
@@ -64,9 +65,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const setWorkflowPanel = useWorkflowUi((state) => state.setPanel);
   const setFeature = useDiagramStore((state) => state.setFeature);
 
+  const enabledServices = useMemo(() => services.filter((s) => s.enabled), [services]);
+  const enabledServiceIds = useMemo(() => new Set(enabledServices.map((s) => s.id)), [enabledServices]);
+  const customizedOpCount = useMemo(
+    () =>
+      workflows.filter(
+        (w) => w.enabled && w.customized && (!w.serviceId || enabledServiceIds.has(w.serviceId)),
+      ).length,
+    [workflows, enabledServiceIds],
+  );
   const bgJobWorkflows = useMemo(
-    () => workflows.filter((w) => w.enabled && w.backgroundJob?.enabled),
-    [workflows],
+    () =>
+      workflows.filter(
+        (w) =>
+          w.enabled &&
+          w.backgroundJob?.enabled &&
+          (!w.serviceId || enabledServiceIds.has(w.serviceId)),
+      ),
+    [workflows, enabledServiceIds],
   );
   const stateMachineSummary = useMemo(() => {
     const names = new Set<string>();
@@ -181,7 +197,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     edges,
     projectName,
     targetFramework,
+    services,
     workflows,
+    projectStateMachines,
     user,
     currentProjectId,
     setIsCloudSaved,
@@ -408,7 +426,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 font-semibold text-content">
                   <WorkflowIcon size={12} className="text-accent" aria-hidden="true" />
-                  <span>Workflow Runtime</span>
+                  <span>Services &amp; Runtime</span>
                 </span>
                 <button
                   type="button"
@@ -423,6 +441,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
               <div className="mt-1.5 space-y-1 text-[0.7rem] text-muted">
                 <div className="flex items-center justify-between gap-2">
+                  <span>Active services</span>
+                  <span
+                    className={`rounded px-1.5 py-0.5 font-mono text-[0.63rem] ${
+                      enabledServices.length > 0
+                        ? 'bg-accent/15 font-medium text-accent'
+                        : 'bg-surface-3 text-subtle'
+                    }`}
+                    title={
+                      enabledServices.length > 0
+                        ? enabledServices.map((s) => s.name).join(', ')
+                        : 'Add entities or create an application service in Services'
+                    }
+                  >
+                    {enabledServices.length > 0
+                      ? customizedOpCount > 0
+                        ? `${enabledServices.length} · ${customizedOpCount} custom`
+                        : `${enabledServices.length} active`
+                      : 'None'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
                   <span>Background jobs</span>
                   <span
                     className={`rounded px-1.5 py-0.5 font-mono text-[0.63rem] ${
@@ -433,7 +472,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     title={
                       bgJobWorkflows.length > 0
                         ? `Enabled on: ${bgJobWorkflows.map((w) => w.name).join(', ')}`
-                        : 'Enable per workflow in Workflows -> Jobs'
+                        : 'Enable per operation in Services -> Jobs'
                     }
                   >
                     {bgJobWorkflows.length > 0 ? `${bgJobWorkflows.length} active` : 'Off'}
@@ -450,7 +489,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     title={
                       stateMachineSummary.length > 0
                         ? stateMachineSummary.join(', ')
-                        : 'Define in Workflows -> States'
+                        : 'Define in Services -> States'
                     }
                   >
                     {stateMachineSummary.length > 0 ? `${stateMachineSummary.length} defined` : 'None'}
@@ -628,8 +667,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <button
                       type="button"
                       onClick={() => openNewWorkflowForEntity(node.data.name)}
-                      title={`New workflow for ${node.data.name}`}
-                      aria-label={`New workflow for ${node.data.name}`}
+                      title={`Add method to ${node.data.name}Service`}
+                      aria-label={`Add method to ${node.data.name}Service`}
                       className="shrink-0 rounded p-1 text-subtle opacity-60 transition-opacity hover:bg-surface-3 hover:text-accent group-hover:opacity-100 focus-visible:opacity-100"
                     >
                       <WorkflowIcon size={12} aria-hidden="true" />

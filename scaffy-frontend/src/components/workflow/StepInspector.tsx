@@ -31,7 +31,7 @@ import {
   type Issue,
   type ScopeVar,
 } from '../../workflow/graph';
-import { generateStepSnippet } from '../../workflow/codegen/springBoot';
+import { generateServiceStepSnippet } from '../../workflow/codegen/springServicePreview';
 import useWorkflowStore, {
   collectStateMachines,
   useActiveService,
@@ -1286,6 +1286,8 @@ export const StepInspector: React.FC<{ node: WFNode; issues: Issue[]; entities: 
   onClose,
 }) => {
   const wf = useActiveWorkflow();
+  const activeService = useActiveService();
+  const services = useWorkflowStore((s) => s.services);
   const workflows = useWorkflowStore((s) => s.workflows);
   const projectStateMachines = useWorkflowStore((s) => s.stateMachines);
   const updateConfig = useWorkflowStore((s) => s.updateConfig);
@@ -1315,9 +1317,9 @@ export const StepInspector: React.FC<{ node: WFNode; issues: Issue[]; entities: 
   const snippet = useMemo(
     () =>
       wf && targetFramework === 'SPRING_BOOT'
-        ? generateStepSnippet(wf, node.id, entities, basePackage, stateMachines)
+        ? generateServiceStepSnippet(wf, activeService, node.id, entities, basePackage, stateMachines, services, workflows)
         : null,
-    [wf, node.id, entities, basePackage, targetFramework, stateMachines],
+    [wf, activeService, node.id, entities, basePackage, targetFramework, stateMachines, services, workflows],
   );
   const set = (patch: Partial<NodeConfig>) => updateConfig(node.id, patch);
   const trigger = isTrigger(node.data.kind);

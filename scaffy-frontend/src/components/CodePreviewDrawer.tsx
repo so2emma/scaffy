@@ -2,9 +2,8 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import Editor, { DiffEditor } from '@monaco-editor/react';
 import { useDiagramStore } from '../store/useDiagramStore';
 import useWorkflowStore, { collectStateMachines } from '../store/useWorkflowStore';
-import { buildWorkflowIntegrationSpec, generateWorkflowsSpring } from '../workflow/codegen/springBoot';
-import { API_BASE, downloadProject, erdEntitiesFromGraph } from '../workflow/codegen/download';
-import { downloadBlob, projectFolder, workflowOnlyZip } from '../workflow/codegen/package';
+import { buildDiagramPayloadWithServices } from '../workflow/codegen/serviceSpec';
+import { API_BASE, downloadProject } from '../workflow/codegen/download';
 import { useToast } from '../hooks/useToast';
 import {
   Terminal, RefreshCw, AlertTriangle, ChevronDown, ChevronUp,
@@ -83,7 +82,6 @@ const CATEGORY_ORDER = [
   'Application Layer',
   'API Layer',
   'Business Logic',
-  'Workflows & Automation',
   'Data Transfer',
   'Database',
   'Tests',
@@ -136,13 +134,13 @@ function buildFileTree(filePaths: { path: string; tabKey: string }[]): TreeNode[
 
 function getFileIcon(filename: string, filePath?: string) {
   const lower = filename.toLowerCase();
-  if (filePath && isWorkflowFile(filePath)) {
-    return <WorkflowIcon size={13} className="shrink-0 text-accent" />;
-  }
   if (lower === 'dockerfile') return <Box size={13} className="shrink-0 text-sky-400" />;
   if (lower.endsWith('.sql')) return <Database size={13} className="shrink-0 text-amber-500" />;
   if (lower.includes('test') || lower.includes('spec'))
     return <TestTube size={13} className="shrink-0 text-primary" />;
+  if (filePath && isServiceLayerFile(filePath)) {
+    return <WorkflowIcon size={13} className="shrink-0 text-accent" />;
+  }
   if (
     lower.endsWith('.java') ||
     lower.endsWith('.ts') ||
@@ -157,10 +155,43 @@ function getFileIcon(filename: string, filePath?: string) {
   return <FileText size={13} className="shrink-0 text-subtle" />;
 }
 
-function isWorkflowFile(filePath: string): boolean {
+function isServiceLayerFile(filePath: string): boolean {
   const lower = filePath.toLowerCase();
+  if (lower.includes('/test/') || lower.includes('test.java')) return false;
   const filename = (filePath.split('/').pop() ?? '').toLowerCase();
-  return lower.includes('/workflow/') || filename === 'workflows.properties';
+  return (
+    lower.includes('/service/') ||
+    lower.includes('/controller/') ||
+    lower.includes('/repository/') ||
+    filename === 'businessexception.java' ||
+    filename === 'schedulingconfig.java' ||
+    filename === 'asyncconfig.java' ||
+    filename === 'servicewebhookproperties.java' ||
+    filename === 'v3__workflow_jobs.sql'
+  );
+}
+
+function describeServiceLayerFile(filePath: string): string {
+  const lower = filePath.toLowerCase();
+  const filename = filePath.split('/').pop() ?? filePath;
+  if (filename === 'BusinessException.java') return 'Typed HTTP business error exception';
+  if (filename === 'ExternalHttpClient.java') return 'Spring RestClient wrapper for HTTP calls';
+  if (filename === 'EmailService.java') return 'Mail sender helper with graceful fallback';
+  if (filename === 'ServiceEventDispatcher.java') return 'Entity lifecycle event bridge';
+  if (filename === 'ServiceWebhookProperties.java') return 'Webhook secret configuration properties';
+  if (filename === 'SchedulingConfig.java') return '@EnableScheduling configuration';
+  if (filename === 'AsyncConfig.java') return 'Async thread pool & scheduler config';
+  if (filename.startsWith('WorkflowJob')) return 'Durable background job runtime';
+  if (filename.toLowerCase() === 'v3__workflow_jobs.sql') return 'Flyway migration for background jobs';
+  if (filename.endsWith('StateMachine.java')) return 'Typed enum state transition component';
+  if (filename.endsWith('ServiceImpl.java')) return 'Spring @Service implementation';
+  if (filename.endsWith('Service.java')) return 'Service contract interface';
+  if (filename.endsWith('WebhookController.java')) return 'Signed webhook receiver controller';
+  if (filename.endsWith('Controller.java')) return 'Spring @RestController endpoints';
+  if (filename.endsWith('Repository.java')) return 'Spring Data JPA repository';
+  if (lower.includes('/service/')) return 'Service layer component';
+  if (lower.includes('/controller/')) return 'API controller';
+  return filePath;
 }
 
 function getLanguageFromPath(path: string): string {
@@ -191,9 +222,9 @@ function filesBelongsToEntity(
   if (!selectedEntityName) return false;
   const basename = filePath.split('/').pop() ?? '';
   if (basename.startsWith(selectedEntityName)) return true;
-  if (isWorkflowFile(filePath) && !filePath.includes('/workflow/runtime/') && content) {
+  if (filePath.toLowerCase().includes('/service/') && content) {
     const escaped = selectedEntityName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(`(?:\\.entity\\.${escaped}\\b|instanceof\\s+${escaped}\\b|\\b${escaped}\\.class)`).test(content);
+    return new RegExp(`\\b${escaped}(?:Repository|Service|Mapper)\\b`).test(content);
   }
   return false;
 }
@@ -212,11 +243,6 @@ function getCategoryFromPath(filePath: string): string {
     lower.includes('rspec')
   ) {
     return 'Tests';
-  }
-
-  // Workflows & Automation (checked before API/Business Logic so workflow controllers & job services stay grouped)
-  if (isWorkflowFile(filePath)) {
-    return 'Workflows & Automation';
   }
 
   // Data Transfer
@@ -310,8 +336,6 @@ function getCategoryIcon(category: string) {
       return <Cloud size={14} />;
     case 'Business Logic':
       return <Save size={14} />;
-    case 'Workflows & Automation':
-      return <WorkflowIcon size={14} />;
     case 'Data Transfer':
       return <BarChart3 size={14} />;
     case 'Database':
@@ -428,6 +452,7 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
   const targetFramework = useDiagramStore((state) => state.targetFramework);
   const enabledFeatures = useDiagramStore((state) => state.enabledFeatures);
   const validationErrors = useDiagramStore((state) => state.validationErrors);
+  const services = useWorkflowStore((state) => state.services);
   const workflows = useWorkflowStore((state) => state.workflows);
   const projectStateMachines = useWorkflowStore((state) => state.stateMachines);
   const sharedStateMachines = useMemo(
@@ -480,55 +505,16 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
   // Explorer tab & active file overrides (keyed to selectedEntityName so entity changes auto-focus cleanly)
   const [explorerOverride, setExplorerOverride] = useState<{
     forEntity: string | null;
-    tab: 'all' | 'entity' | 'workflows';
+    tab: 'all' | 'entity' | 'services';
   } | null>(null);
   const [fileOverride, setFileOverride] = useState<{
     forEntity: string | null;
     path: string;
   } | null>(null);
 
-  const rootFolderPrefix = useMemo(() => `${projectFolder(projectName)}/`, [projectName]);
-
-  // Compute Spring Boot workflow files reactively whenever workflows or diagram config changes
-  const workflowGen = useMemo(() => {
-    if (targetFramework !== 'SPRING_BOOT' || workflows.length === 0) return null;
-    const erdEntities = erdEntitiesFromGraph(nodes, edges);
-    return generateWorkflowsSpring(workflows, erdEntities, {
-      basePackage,
-      features: enabledFeatures,
-      sharedStateMachines,
-    });
-  }, [targetFramework, workflows, nodes, edges, basePackage, enabledFeatures, sharedStateMachines]);
-
-  const workflowFiles = useMemo<Record<string, string>>(() => {
-    if (!workflowGen) return {};
-    const prefixed: Record<string, string> = {};
-    for (const [relPath, content] of Object.entries(workflowGen.files)) {
-      prefixed[`${rootFolderPrefix}${relPath}`] = content;
-    }
-    return prefixed;
-  }, [workflowGen, rootFolderPrefix]);
-
-  const workflowFileMeta = useMemo(() => {
-    if (!workflowGen) return {};
-    const prefixed: Record<string, (typeof workflowGen.fileMeta)[string]> = {};
-    for (const [relPath, meta] of Object.entries(workflowGen.fileMeta)) {
-      prefixed[`${rootFolderPrefix}${relPath}`] = meta;
-    }
-    return prefixed;
-  }, [workflowGen, rootFolderPrefix]);
-
-  const generatedWorkflowCount = workflowGen?.workflowCount ?? 0;
-
-  const workflowFilePaths = useMemo(
-    () => Object.keys(workflowFiles).sort((a, b) => a.localeCompare(b)),
-    [workflowFiles]
-  );
-
-  // Unified project file map (backend scaffold + Spring Boot workflow files + live variable replacements)
+  // Unified project file map straight from backend single source of truth + live variable replacements
   const allFiles = useMemo<Record<string, string>>(() => {
-    const base: Record<string, string> =
-      nodes.length === 0 ? { ...workflowFiles } : { ...backendFiles, ...workflowFiles };
+    const base: Record<string, string> = nodes.length === 0 ? {} : backendFiles;
     if (varReplacements.length === 0) return base;
     return Object.fromEntries(
       Object.entries(base).map(([key, content]) => {
@@ -539,18 +525,28 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
         return [key, next];
       })
     );
-  }, [nodes.length, backendFiles, workflowFiles, varReplacements]);
+  }, [nodes.length, backendFiles, varReplacements]);
 
-  const activeExplorerTab: 'all' | 'entity' | 'workflows' = useMemo(() => {
+  const serviceLayerFilePaths = useMemo(
+    () => Object.keys(allFiles).filter(isServiceLayerFile).sort((a, b) => a.localeCompare(b)),
+    [allFiles],
+  );
+
+  const enabledServiceCount = useMemo(
+    () => services.filter((s) => s.enabled).length,
+    [services],
+  );
+
+  const activeExplorerTab: 'all' | 'entity' | 'services' = useMemo(() => {
     if (explorerOverride && explorerOverride.forEntity === selectedEntityName) {
-      if (explorerOverride.tab === 'workflows' && workflowFilePaths.length === 0) return 'all';
+      if (explorerOverride.tab === 'services' && serviceLayerFilePaths.length === 0) return 'all';
       return explorerOverride.tab;
     }
     return selectedEntityName ? 'entity' : 'all';
-  }, [explorerOverride, selectedEntityName, workflowFilePaths.length]);
+  }, [explorerOverride, selectedEntityName, serviceLayerFilePaths.length]);
 
   const setActiveExplorerTab = useCallback(
-    (tab: 'all' | 'entity' | 'workflows') => {
+    (tab: 'all' | 'entity' | 'services') => {
       setExplorerOverride({ forEntity: selectedEntityName, tab });
     },
     [selectedEntityName]
@@ -565,10 +561,10 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
         (p.split('/').pop() ?? '').startsWith(selectedEntityName)
       );
       if (exactEntityFile) return exactEntityFile;
-      const relatedWorkflow = Object.keys(allFiles).find((p) =>
+      const relatedFile = Object.keys(allFiles).find((p) =>
         filesBelongsToEntity(p, selectedEntityName, allFiles[p])
       );
-      if (relatedWorkflow) return relatedWorkflow;
+      if (relatedFile) return relatedFile;
     }
     return Object.keys(allFiles)[0] ?? '';
   }, [fileOverride, selectedEntityName, allFiles]);
@@ -580,7 +576,7 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
     [selectedEntityName]
   );
 
-  // Fetch Full Project Codebase Preview
+  // Fetch Full Project Codebase Preview (single source of truth via DiagramDto.services)
   const fetchAllFiles = useCallback(async () => {
     if (nodes.length === 0) {
       setBackendFiles({});
@@ -591,14 +587,7 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
     setError(null);
     try {
       const schema = getDiagramSchema();
-      const workflowIntegration =
-        targetFramework === 'SPRING_BOOT' && workflows.length > 0
-          ? buildWorkflowIntegrationSpec(workflows, erdEntitiesFromGraph(nodes, edges), {
-              features: enabledFeatures,
-              sharedStateMachines,
-            })
-          : undefined;
-      const payload = workflowIntegration?.hasWorkflows ? { ...schema, workflowIntegration } : schema;
+      const payload = buildDiagramPayloadWithServices(schema, services, workflows, sharedStateMachines);
       const response = await fetch(`${API_BASE}/api/scaffold/preview/all`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -617,7 +606,7 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
     } finally {
       setIsLoading(false);
     }
-  }, [getDiagramSchema, nodes, edges, targetFramework, workflows, enabledFeatures, sharedStateMachines]);
+  }, [getDiagramSchema, nodes, services, workflows, sharedStateMachines]);
 
   // Fetch Compare Framework Preview
   const fetchComparePreview = useCallback(async () => {
@@ -625,53 +614,35 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
     setIsCompareFetching(true);
     try {
       const schema = getDiagramSchema();
-      const workflowIntegration =
-        compareFramework === 'SPRING_BOOT' && workflows.length > 0
-          ? buildWorkflowIntegrationSpec(workflows, erdEntitiesFromGraph(nodes, edges), {
-              features: enabledFeatures,
-              sharedStateMachines,
-            })
-          : undefined;
-      const schemaOverride = {
-        ...schema,
-        targetFramework: compareFramework,
-        ...(workflowIntegration?.hasWorkflows ? { workflowIntegration } : {}),
-      };
+      const payload = buildDiagramPayloadWithServices(
+        schema,
+        services,
+        workflows,
+        sharedStateMachines,
+        compareFramework,
+      );
       const response = await fetch(`${API_BASE}/api/scaffold/preview/all`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(schemaOverride),
+        body: JSON.stringify(payload),
       });
 
       if (response.ok) {
         const cData: Record<string, string> = await response.json();
-        if (compareFramework === 'SPRING_BOOT' && workflows.length > 0) {
-          const wfGen = generateWorkflowsSpring(workflows, erdEntitiesFromGraph(nodes, edges), {
-            basePackage,
-            features: enabledFeatures,
-            sharedStateMachines,
-          });
-          const prefixedWf: Record<string, string> = {};
-          for (const [relPath, content] of Object.entries(wfGen.files)) {
-            prefixedWf[`${rootFolderPrefix}${relPath}`] = content;
-          }
-          setCompareFiles({ ...cData, ...prefixedWf });
-        } else {
-          setCompareFiles(cData);
-        }
+        setCompareFiles(cData);
       }
     } catch (err) {
       console.error('Compare framework fetch error:', err);
     } finally {
       setIsCompareFetching(false);
     }
-  }, [compareMode, compareFramework, nodes, edges, getDiagramSchema, workflows, basePackage, enabledFeatures, rootFolderPrefix, sharedStateMachines]);
+  }, [compareMode, compareFramework, nodes, getDiagramSchema, services, workflows, sharedStateMachines]);
 
-  // Trigger preview fetch on diagram or workflow change
+  // Trigger preview fetch on diagram or service change
   useEffect(() => {
     const timer = setTimeout(fetchAllFiles, 450);
     return () => clearTimeout(timer);
-  }, [nodes, edges, projectName, basePackage, targetFramework, enabledFeatures, workflows, fetchAllFiles]);
+  }, [nodes, edges, projectName, basePackage, targetFramework, enabledFeatures, services, workflows, sharedStateMachines, fetchAllFiles]);
 
   useEffect(() => {
     if (!compareMode) return;
@@ -817,19 +788,16 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
     showToast(`Downloaded ${filename}`, 'success');
   }, [allFiles, activeFilePath, showToast]);
 
-  // Feature 3: Download All as ZIP (uses identical packaging pipeline as main Generate Code)
+  // Feature 3: Download All as ZIP (uses identical backend pipeline as main Generate Code)
   const handleDownloadZip = async () => {
     setIsDownloadingZip(true);
     try {
-      if (nodes.length === 0 && workflowGen && Object.keys(workflowGen.files).length > 0) {
-        const blob = await workflowOnlyZip(workflowGen.files, projectFolder(projectName));
-        downloadBlob(blob, `${(projectName || 'scaffy').toLowerCase()}-workflows.zip`);
-        showToast(`Downloaded ${Object.keys(workflowGen.files).length} workflow file(s)`, 'success');
-      } else {
-        const r = await downloadProject(varReplacements.length > 0 ? varReplacements : undefined);
-        const wfNote = r.workflowFiles ? ` (includes ${r.workflowFiles} workflow file(s))` : '';
-        showToast(`Downloaded full project as ZIP archive${wfNote}`, 'success');
-      }
+      const r = await downloadProject(varReplacements.length > 0 ? varReplacements : undefined);
+      const svcNote =
+        targetFramework === 'SPRING_BOOT' && r.activeServices > 0
+          ? ` (${r.activeServices} active ${r.activeServices === 1 ? 'service' : 'services'})`
+          : '';
+      showToast(`Downloaded full project as ZIP archive${svcNote}`, 'success');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       showToast(`Failed to generate ZIP archive: ${msg}`, 'error');
@@ -998,15 +966,15 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
             {frameworkLabel}
           </span>
           <span className="rounded bg-surface-3 px-2 py-0.5 font-mono text-[0.7rem] text-accent">{totalFileCount} files</span>
-          {workflowFilePaths.length > 0 && (
+          {serviceLayerFilePaths.length > 0 && targetFramework === 'SPRING_BOOT' && (
             <span
               data-testid="preview-workflow-count"
               className="inline-flex items-center gap-1 rounded bg-accent/15 px-2 py-0.5 font-mono text-[0.68rem] font-medium text-accent"
-              title={`${generatedWorkflowCount} active workflow(s) generating ${workflowFilePaths.length} file(s) under ${rootFolderPrefix}src/main/java/${basePackage.replace(/\./g, '/')}/workflow/`}
+              title={`${enabledServiceCount} active service(s) generating ${serviceLayerFilePaths.length} service/controller/repository file(s) under ${basePackage}`}
             >
               <WorkflowIcon size={11} aria-hidden="true" />
-              {generatedWorkflowCount} {generatedWorkflowCount === 1 ? 'workflow' : 'workflows'} · {workflowFilePaths.length}{' '}
-              {workflowFilePaths.length === 1 ? 'file' : 'files'}
+              {enabledServiceCount} {enabledServiceCount === 1 ? 'service' : 'services'} · {serviceLayerFilePaths.length}{' '}
+              {serviceLayerFilePaths.length === 1 ? 'file' : 'files'}
             </span>
           )}
           {selectedEntityName && (
@@ -1235,22 +1203,22 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
                         <span className="truncate">Entity</span>
                       )}
                     </button>
-                    {workflowFilePaths.length > 0 && (
+                    {serviceLayerFilePaths.length > 0 && (
                       <button
                         type="button"
-                        aria-pressed={activeExplorerTab === 'workflows'}
-                        title={`${generatedWorkflowCount} workflow(s) · ${workflowFilePaths.length} generated file(s)`}
+                        aria-pressed={activeExplorerTab === 'services'}
+                        title={`${enabledServiceCount} active service(s) · ${serviceLayerFilePaths.length} service-layer file(s)`}
                         className={`flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[0.68rem] font-semibold transition-colors ${
-                          activeExplorerTab === 'workflows'
+                          activeExplorerTab === 'services'
                             ? 'border-b-2 border-accent bg-accent/15 text-accent'
                             : 'border-b-2 border-transparent text-subtle hover:bg-surface-3 hover:text-content'
                         }`}
-                        onClick={() => setActiveExplorerTab('workflows')}
+                        onClick={() => setActiveExplorerTab('services')}
                       >
                         <WorkflowIcon size={11} className="shrink-0" aria-hidden="true" />
-                        <span>Workflows</span>
+                        <span>Services</span>
                         <span className="rounded bg-surface-3 px-1 font-mono text-[0.6rem] text-content">
-                          {generatedWorkflowCount}
+                          {enabledServiceCount || serviceLayerFilePaths.length}
                         </span>
                       </button>
                     )}
@@ -1261,15 +1229,15 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
                   <span className="truncate">
                     {activeExplorerTab === 'all'
                       ? 'EXPLORER'
-                      : activeExplorerTab === 'workflows'
-                      ? 'WORKFLOWS & RUNTIME'
+                      : activeExplorerTab === 'services'
+                      ? 'SERVICE LAYER'
                       : selectedEntityName
                       ? `${selectedEntityName.toUpperCase()} ARCHITECTURE`
                       : 'ENTITY VIEW'}
                   </span>
-                  {activeExplorerTab === 'workflows' && (
+                  {activeExplorerTab === 'services' && (
                     <span className="shrink-0 font-mono text-[0.6rem] font-normal tracking-normal text-muted">
-                      {workflowFilePaths.length} files
+                      {serviceLayerFilePaths.length} files
                     </span>
                   )}
                 </div>
@@ -1343,18 +1311,18 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
                         </div>
                       )}
                     </div>
-                  ) : activeExplorerTab === 'workflows' ? (
+                  ) : activeExplorerTab === 'services' ? (
                     <div className="flex flex-col gap-1 px-1.5 py-1">
-                      {workflowFilePaths.map((filePath) => {
+                      {serviceLayerFilePaths.map((filePath) => {
                         const fileName = filePath.split('/').pop() ?? filePath;
                         const isActive = filePath === activeFilePath;
-                        const meta = workflowFileMeta[filePath];
+                        const purpose = describeServiceLayerFile(filePath);
                         return (
                           <button
                             key={filePath}
                             type="button"
                             data-filepath={filePath}
-                            title={meta ? `${filePath} — ${meta.purpose}` : filePath}
+                            title={`${filePath} — ${purpose}`}
                             onClick={() => setActiveFilePath(filePath)}
                             className={`flex w-full flex-col rounded px-2 py-1.5 text-left transition-colors ${
                               isActive
@@ -1367,7 +1335,7 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
                               <span className="truncate">{fileName}</span>
                             </span>
                             <span className="truncate pl-4 text-[0.61rem] font-normal text-subtle">
-                              {meta?.purpose ?? filePath}
+                              {purpose}
                             </span>
                           </button>
                         );

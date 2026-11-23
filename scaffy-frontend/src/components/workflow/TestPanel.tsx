@@ -2,13 +2,49 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, ChevronRight, Mail, Globe, Play, RotateCcw, XCircle, X } from 'lucide-react';
 import type { Workflow } from '../../workflow/model';
 import { triggerOf, type ErdEntity, type Issue } from '../../workflow/graph';
-import { entitiesUsed, sampleRows, simulate, type MockDb, type SimResult } from '../../workflow/simulate';
+import { entitiesUsed, sampleRows, sampleValue, simulate, type MockDb, type SimResult } from '../../workflow/simulate';
 import { referencedPaths, stringify } from '../../workflow/expressions';
 import useWorkflowStore, { collectStateMachines } from '../../store/useWorkflowStore';
 
-/** Build a sample request body from the {{input.x}} paths the workflow references. */
-function sampleInput(wf: Workflow): Record<string, unknown> {
+/** Build a sample argument/request payload from service method params (entry.method) or legacy {{input.*}} paths. */
+function sampleInput(wf: Workflow, entities: ErdEntity[]): Record<string, unknown> {
   const out: Record<string, unknown> = {};
+  const trigger = triggerOf(wf);
+  if (trigger?.data.kind === 'entry.method' && wf.params?.length) {
+    for (const p of wf.params) {
+      if (p.source === 'pageable') continue;
+      if (p.type.endsWith('RequestDto')) {
+        const entName = p.type.slice(0, -'RequestDto'.length);
+        const ent = entities.find((e) => e.name === entName);
+        if (ent) {
+          const dtoObj: Record<string, unknown> = {};
+          for (const a of ent.attributes) {
+            if (!a.primaryKey) dtoObj[a.name] = sampleValue(a, 0);
+          }
+          for (const r of ent.relations ?? []) {
+            if (!r.isCollection) dtoObj[`${r.fieldName}Id`] = 1;
+          }
+          out[p.name] = dtoObj;
+          continue;
+        }
+        if (wf.customInputFields?.length) {
+          const customObj: Record<string, unknown> = {};
+          for (const f of wf.customInputFields) {
+            if (f.name) customObj[f.name] = sampleValue({ name: f.name, type: f.type }, 0);
+          }
+          out[p.name] = customObj;
+          continue;
+        }
+      }
+      if (p.name === 'id' || p.name.endsWith('Id')) {
+        out[p.name] = p.type === 'UUID' ? '00000000-0000-4000-8000-000000000001' : 1;
+      } else {
+        out[p.name] = sampleValue({ name: p.name, type: p.type }, 0);
+      }
+    }
+    return out;
+  }
+
   const json = JSON.stringify(wf.nodes.map((n) => n.data.config));
   for (const p of referencedPaths(json)) {
     const segs = p.split('.');
@@ -25,9 +61,14 @@ function sampleInput(wf: Workflow): Record<string, unknown> {
   return out;
 }
 
-function defaults(wf: Workflow, entities: ErdEntity[]) {
+function defaults(
+  wf: Workflow,
+  entities: ErdEntity[],
+  sharedStateMachines: import('../../workflow/model').StateMachine[] = [],
+  allWorkflows: Workflow[] = [],
+) {
   const trigger = triggerOf(wf);
-  const used = entitiesUsed(wf);
+  const used = entitiesUsed(wf, sharedStateMachines, allWorkflows);
   const db: MockDb = {};
   for (const name of used) {
     const ent = entities.find((e) => e.name === name);
@@ -36,7 +77,7 @@ function defaults(wf: Workflow, entities: ErdEntity[]) {
   const recEntity = trigger?.data.kind === 'trigger.entity' ? trigger.data.config.entity : undefined;
   const record = recEntity ? (db[recEntity]?.[0] ?? {}) : null;
   return {
-    input: JSON.stringify(sampleInput(wf), null, 2),
+    input: JSON.stringify(sampleInput(wf, entities), null, 2),
     record: JSON.stringify(record, null, 2),
     db: JSON.stringify(db, null, 2),
     httpStatus: 200,
@@ -56,12 +97,14 @@ function mergeMissingTables(
   dbText: string,
   wf: Workflow,
   entities: ErdEntity[],
+  sharedStateMachines: import('../../workflow/model').StateMachine[] = [],
+  allWorkflows: Workflow[] = [],
 ): { text: string; added: string[] } {
   const parsed = safeJson(dbText);
   if (!parsed || Array.isArray(parsed)) return { text: dbText, added: [] };
   const next: Record<string, unknown> = { ...parsed };
   const added: string[] = [];
-  for (const name of entitiesUsed(wf)) {
+  for (const name of entitiesUsed(wf, sharedStateMachines, allWorkflows)) {
     if (name in next) continue;
     const ent = entities.find((e) => e.name === name);
     if (ent) {
@@ -87,17 +130,21 @@ export const TestPanel: React.FC<{ wf: Workflow; entities: ErdEntity[]; issues: 
     [workflows, projectStateMachines],
   );
   const trigger = triggerOf(wf);
-  const [form, setForm] = useState(() => defaults(wf, entities));
+  const [form, setForm] = useState(() => defaults(wf, entities, sharedStateMachines, workflows));
   const [result, setResult] = useState<SimResult | null>(null);
   const [inputError, setInputError] = useState<string | null>(null);
   const [showDb, setShowDb] = useState(false);
   const usesHttp = wf.nodes.some((n) => n.data.kind === 'http.request');
   const errors = issues.filter((i) => i.level === 'error');
+  const hasEntryParams = trigger?.data.kind === 'entry.method' && (wf.params ?? []).some((p) => p.source !== 'pageable');
 
   useEffect(() => () => setHighlight(null), [setHighlight]);
 
   // Merge newly referenced entity tables into Sample database without overwriting user-edited rows.
-  const mergedDb = useMemo(() => mergeMissingTables(form.db, wf, entities), [form.db, wf, entities]);
+  const mergedDb = useMemo(
+    () => mergeMissingTables(form.db, wf, entities, sharedStateMachines, workflows),
+    [form.db, wf, entities, sharedStateMachines, workflows],
+  );
 
   const dbChanges = useMemo(() => {
     if (!result) return [];
@@ -120,11 +167,17 @@ export const TestPanel: React.FC<{ wf: Workflow; entities: ErdEntity[]; issues: 
     try {
       const db = (parse('Sample database', mergedDb.text) as MockDb) ?? {};
       const r = simulate(wf, entities, {
-        input: trigger?.data.kind === 'trigger.manual' || trigger?.data.kind === 'trigger.webhook' ? parse('Request body', form.input) : undefined,
+        input:
+          trigger?.data.kind === 'entry.method' ||
+          trigger?.data.kind === 'trigger.manual' ||
+          trigger?.data.kind === 'trigger.webhook'
+            ? parse('Method arguments', form.input)
+            : undefined,
         record: trigger?.data.kind === 'trigger.entity' ? (parse('Record', form.record) as Record<string, unknown>) : null,
         db,
         http: { status: Number(form.httpStatus) || 0, body: parse('HTTP response body', form.httpBody) },
         sharedStateMachines,
+        allWorkflows: workflows,
       });
       // Failed runs roll back, like the generated @Transactional code.
       if (r.status === 'error') r.db = db;
@@ -177,7 +230,14 @@ export const TestPanel: React.FC<{ wf: Workflow; entities: ErdEntity[]; issues: 
             {errors.length} problem(s) found. The test may stop early; fix them before generating code.
           </div>
         )}
-        {(trigger?.data.kind === 'trigger.manual' || trigger?.data.kind === 'trigger.webhook') && area('Request body ({{input}})', 'input')}
+        {(hasEntryParams || trigger?.data.kind === 'trigger.manual' || trigger?.data.kind === 'trigger.webhook') &&
+          area(
+            hasEntryParams
+              ? `Method arguments (${(wf.params ?? []).filter((p) => p.source !== 'pageable').map((p) => p.name).join(', ')})`
+              : 'Request body ({{input}})',
+            'input',
+            6,
+          )}
         {trigger?.data.kind === 'trigger.entity' &&
           area(
             `${trigger.data.config.entity || 'Record'} that was ${trigger.data.config.event || 'created'} ({{record}})`,
@@ -227,7 +287,7 @@ export const TestPanel: React.FC<{ wf: Workflow; entities: ErdEntity[]; issues: 
           </button>
           <button
             onClick={() => {
-              setForm(defaults(wf, entities));
+              setForm(defaults(wf, entities, sharedStateMachines, workflows));
               setResult(null);
               setHighlight(null);
             }}

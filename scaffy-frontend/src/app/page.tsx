@@ -165,11 +165,11 @@ function ScaffyAppContent() {
     setIsGenerating(true);
     try {
       const r = await downloadProject();
-      const wfNote = r.workflowFiles ? ` Includes ${r.workflowFiles} workflow file(s).` : '';
-      showToast('Scaffold generated and downloaded successfully!' + wfNote, 'success');
-      if (r.skipped.some((x) => x.reason !== 'Disabled')) {
-        showToast(`Skipped workflows with problems: ${r.skipped.filter((x) => x.reason !== 'Disabled').map((x) => x.name).join(', ')}`, 'warning', 6000);
-      }
+      const svcNote =
+        targetFramework === 'SPRING_BOOT' && r.activeServices > 0
+          ? ` Includes ${r.activeServices} active ${r.activeServices === 1 ? 'service' : 'services'}.`
+          : '';
+      showToast('Scaffold generated and downloaded successfully!' + svcNote, 'success');
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       showToast(msg.includes('fetch') ? 'Server connection error. Ensure the backend is running on port 8080.' : 'Code generation failed: ' + msg, 'error');
@@ -177,7 +177,7 @@ function ScaffyAppContent() {
     } finally {
       setIsGenerating(false);
     }
-  }, [showToast]);
+  }, [showToast, targetFramework]);
 
   const handleGenerate = async () => {
     const isValid = await runValidation();

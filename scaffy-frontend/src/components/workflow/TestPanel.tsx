@@ -74,7 +74,12 @@ function defaults(
     const ent = entities.find((e) => e.name === name);
     if (ent) db[name] = sampleRows(ent, 3);
   }
-  const recEntity = trigger?.data.kind === 'trigger.entity' ? trigger.data.config.entity : undefined;
+  const recEntity =
+    trigger?.data.kind === 'trigger.entity'
+      ? trigger.data.config.entity
+      : wf.exposure?.kind === 'entityEvent'
+        ? wf.exposure.eventEntity
+        : undefined;
   const record = recEntity ? (db[recEntity]?.[0] ?? {}) : null;
   return {
     input: JSON.stringify(sampleInput(wf, entities), null, 2),
@@ -136,7 +141,15 @@ export const TestPanel: React.FC<{ wf: Workflow; entities: ErdEntity[]; issues: 
   const [showDb, setShowDb] = useState(false);
   const usesHttp = wf.nodes.some((n) => n.data.kind === 'http.request');
   const errors = issues.filter((i) => i.level === 'error');
-  const hasEntryParams = trigger?.data.kind === 'entry.method' && (wf.params ?? []).some((p) => p.source !== 'pageable');
+  const isEntityEvent = trigger?.data.kind === 'trigger.entity' || wf.exposure?.kind === 'entityEvent';
+  const eventEntity =
+    trigger?.data.kind === 'trigger.entity' ? trigger.data.config.entity : wf.exposure?.eventEntity;
+  const eventType =
+    trigger?.data.kind === 'trigger.entity' ? trigger.data.config.event : wf.exposure?.eventType;
+  const hasEntryParams =
+    !isEntityEvent &&
+    trigger?.data.kind === 'entry.method' &&
+    (wf.params ?? []).some((p) => p.source !== 'pageable');
 
   useEffect(() => () => setHighlight(null), [setHighlight]);
 
@@ -173,7 +186,7 @@ export const TestPanel: React.FC<{ wf: Workflow; entities: ErdEntity[]; issues: 
           trigger?.data.kind === 'trigger.webhook'
             ? parse('Method arguments', form.input)
             : undefined,
-        record: trigger?.data.kind === 'trigger.entity' ? (parse('Record', form.record) as Record<string, unknown>) : null,
+        record: isEntityEvent ? (parse('Record', form.record) as Record<string, unknown>) : null,
         db,
         http: { status: Number(form.httpStatus) || 0, body: parse('HTTP response body', form.httpBody) },
         sharedStateMachines,
@@ -238,15 +251,17 @@ export const TestPanel: React.FC<{ wf: Workflow; entities: ErdEntity[]; issues: 
             'input',
             6,
           )}
-        {trigger?.data.kind === 'trigger.entity' &&
+        {isEntityEvent &&
           area(
-            `${trigger.data.config.entity || 'Record'} that was ${trigger.data.config.event || 'created'} ({{record}})`,
+            `${eventEntity || 'Record'} that was ${eventType || 'created'} ({{record}})`,
             'record',
             5,
             undefined,
             'Edited fields override the matching sample DB row for this run.',
           )}
-        {trigger?.data.kind === 'trigger.schedule' && <p className="text-xs text-muted">The schedule fires immediately in a test run.</p>}
+        {(trigger?.data.kind === 'trigger.schedule' || wf.exposure?.kind === 'schedule') && (
+          <p className="text-xs text-muted">The schedule fires immediately in a test run.</p>
+        )}
 
         <div>
           <button

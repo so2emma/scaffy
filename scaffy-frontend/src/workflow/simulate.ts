@@ -166,6 +166,32 @@ export function simulate(wf: Workflow, entities: ErdEntity[], inp: SimInput): Si
 
     switch (node.data.kind) {
       case 'entry.method': {
+        if (wf.exposure?.kind === 'entityEvent') {
+          const evEntity = wf.exposure.eventEntity;
+          const pk = pkOf(entities, evEntity);
+          const incoming: Row = inp.record && typeof inp.record === 'object' ? { ...inp.record } : {};
+          if (evEntity && entityOf(evEntity)) {
+            const tableRows = (db[evEntity] ||= []);
+            const hasPk = incoming[pk] !== undefined && incoming[pk] !== null && incoming[pk] !== '';
+            const existing = hasPk ? tableRows.find((r) => compare(r[pk], 'eq', incoming[pk])) : undefined;
+            if (wf.exposure.eventType === 'deleted') {
+              ctx.record = existing ? { ...existing, ...incoming } : incoming;
+            } else if (existing) {
+              Object.assign(existing, incoming);
+              ctx.record = existing;
+            } else {
+              const inserted: Row = { ...incoming };
+              tableRows.push(inserted);
+              ctx.record = inserted;
+            }
+          } else {
+            ctx.record = incoming;
+          }
+          record(node, `${evEntity || 'Record'} ${wf.exposure.eventType || 'created'}`, {
+            output: { name: 'record', value: ctx.record },
+          });
+          return follow(node, 'next');
+        }
         const params = wf.params ?? [];
         const rawInput = inp.input && typeof inp.input === 'object' ? (inp.input as Record<string, unknown>) : {};
         for (const p of params) {

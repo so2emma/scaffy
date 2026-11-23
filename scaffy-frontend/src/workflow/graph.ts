@@ -268,21 +268,29 @@ export interface Issue {
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-function templatesIn(c: NodeConfig): string[] {
+function templatesIn(c: NodeConfig, def?: ReturnType<typeof getNodeDef>): string[] {
+  const hiddenKeys = new Set<string>();
+  if (def) {
+    for (const f of def.fields) {
+      if (f.showIf && !f.showIf(c)) hiddenKeys.add(f.key);
+    }
+  }
   const out: string[] = [];
   const push = (v?: string) => v && out.push(v);
-  ['id', 'target', 'dtoVar', 'returnExpr', 'left', 'right', 'source', 'list', 'message', 'result', 'url', 'body', 'to', 'subject'].forEach((k) =>
-    push((c as Record<string, string | undefined>)[k]),
-  );
-  c.filters?.forEach((f) => push(f.value));
-  c.fields?.forEach((f) => push(f.value));
-  c.assignments?.forEach((f) => push(f.value));
-  c.callArgs?.forEach((a) => push(a.value));
-  c.conditions?.forEach((f) => {
-    push(f.left);
-    push(f.right);
+  ['id', 'target', 'dtoVar', 'returnExpr', 'left', 'right', 'source', 'list', 'message', 'result', 'url', 'body', 'to', 'subject'].forEach((k) => {
+    if (!hiddenKeys.has(k)) push((c as Record<string, string | undefined>)[k]);
   });
-  c.headers?.forEach((h) => push(h.value));
+  if (!hiddenKeys.has('filters')) c.filters?.forEach((f) => push(f.value));
+  if (!hiddenKeys.has('fields')) c.fields?.forEach((f) => push(f.value));
+  if (!hiddenKeys.has('assignments')) c.assignments?.forEach((f) => push(f.value));
+  if (!hiddenKeys.has('callArgs')) c.callArgs?.forEach((a) => push(a.value));
+  if (!hiddenKeys.has('conditions')) {
+    c.conditions?.forEach((f) => {
+      push(f.left);
+      push(f.right);
+    });
+  }
+  if (!hiddenKeys.has('headers')) c.headers?.forEach((h) => push(h.value));
   return out;
 }
 
@@ -505,7 +513,7 @@ export function validateWorkflow(
     // Variable references
     const scope = new Set(scopeFor(wf, node.id, entities).map((v) => v.name));
     const unknown = new Set<string>();
-    for (const t of templatesIn(c)) {
+    for (const t of templatesIn(c, def)) {
       for (const p of referencedPaths(t)) {
         const root = p.split('.')[0];
         if (!scope.has(root) && !isBuiltin(root)) unknown.add(root);

@@ -475,6 +475,8 @@ export function generateServicesSpringPreview(
   let anyBizEx = false;
   let anyHttp = false;
   let anyMail = false;
+  let anyJobs = false;
+  const usedSmIds = new Set<string>();
 
   for (const svc of services) {
     if (!svc.enabled) continue;
@@ -513,6 +515,12 @@ export function generateServicesSpringPreview(
     }[] = [];
 
     for (const op of ops) {
+      if (op.backgroundJob?.enabled) anyJobs = true;
+      for (const n of op.nodes) {
+        if (n.data.kind === 'state.transition' && n.data.config.stateMachineId) {
+          usedSmIds.add(n.data.config.stateMachineId);
+        }
+      }
       const mName = op.methodName || op.name;
       const retType = op.returnType || 'void';
       const headerLines: string[] = ['    @Override'];
@@ -784,6 +792,73 @@ export function generateServicesSpringPreview(
   }
 
   // Conditional support files shown only when used
+  for (const sm of sharedStateMachines) {
+    if (!sm.entity || !sm.field) continue;
+    const isRelevant = usedSmIds.has(sm.id) || services.some((s) => s.enabled && s.entityName === sm.entity);
+    if (!isRelevant) continue;
+    const smClass = `${sm.entity}${cap(sm.field)}StateMachine`;
+    const enumType = `${sm.entity}${cap(sm.field)}`;
+    const smPath = `${pkgPath}service/statemachine/${smClass}.java`;
+    const transitionLines = (sm.transitions ?? []).map(
+      (t) => `        allowed.computeIfAbsent(${enumType}.${t.from}, k -> EnumSet.noneOf(${enumType}.class)).add(${enumType}.${t.to});`,
+    );
+    files[smPath] = [
+      `package ${basePackage}.service.statemachine;`,
+      '',
+      `import ${basePackage}.entity.${enumType};`,
+      'import java.util.EnumMap;',
+      'import java.util.EnumSet;',
+      'import java.util.Map;',
+      'import java.util.Set;',
+      'import org.springframework.stereotype.Component;',
+      '',
+      '@Component',
+      `public class ${smClass} {`,
+      `    private final Map<${enumType}, Set<${enumType}>> allowed = new EnumMap<>(${enumType}.class);`,
+      '',
+      `    public ${smClass}() {`,
+      ...transitionLines,
+      '    }',
+      '',
+      `    public ${enumType} initialState() {`,
+      `        return ${sm.initialState ? `${enumType}.${sm.initialState}` : 'null'};`,
+      '    }',
+      '',
+      `    public boolean canTransition(${enumType} from, ${enumType} to) {`,
+      '        return from != null && to != null && allowed.getOrDefault(from, Set.of()).contains(to);',
+      '    }',
+      '}',
+      '',
+    ].join('\n');
+    fileMeta[smPath] = {
+      scope: 'support',
+      purpose: `Reusable @Component state machine for ${sm.entity}.${sm.field}`,
+    };
+  }
+  if (anyJobs) {
+    const p = `${pkgPath}service/jobs/WorkflowJobService.java`;
+    files[p] = [
+      `package ${basePackage}.service.jobs;`,
+      '',
+      'import org.springframework.boot.context.event.ApplicationReadyEvent;',
+      'import org.springframework.context.event.EventListener;',
+      'import org.springframework.scheduling.TaskScheduler;',
+      'import org.springframework.stereotype.Service;',
+      '',
+      '@Service',
+      'public class WorkflowJobService {',
+      '    // Schedules non-blocking retries via TaskScheduler and nextRetryAt',
+      '    private final TaskScheduler taskScheduler;',
+      '',
+      '    @EventListener(ApplicationReadyEvent.class)',
+      '    public void recoverInterruptedJobs() {',
+      '        // Re-queues RUNNING jobs left behind by an unclean restart',
+      '    }',
+      '}',
+      '',
+    ].join('\n');
+    fileMeta[p] = { scope: 'support', purpose: 'Durable async job runner using TaskScheduler & nextRetryAt' };
+  }
   if (anyBizEx) {
     const p = `${pkgPath}exception/BusinessException.java`;
     files[p] = `package ${basePackage}.exception;\n\nimport org.springframework.http.HttpStatus;\n\npublic class BusinessException extends RuntimeException {\n    private final HttpStatus status;\n    public BusinessException(HttpStatus status, String message) {\n        super(message);\n        this.status = status;\n    }\n    public HttpStatus getStatus() { return status; }\n}\n`;
@@ -791,12 +866,39 @@ export function generateServicesSpringPreview(
   }
   if (anyMail) {
     const p = `${pkgPath}service/support/EmailService.java`;
-    files[p] = `package ${basePackage}.service.support;\n\n// Emitted on demand when a service sends email (SMTP + structured log fallback)\n`;
+    files[p] = [
+      `package ${basePackage}.service.support;`,
+      '',
+      'import org.springframework.beans.factory.ObjectProvider;',
+      'import org.springframework.mail.javamail.JavaMailSender;',
+      'import org.springframework.stereotype.Component;',
+      '',
+      '@Component',
+      'public class EmailService {',
+      '    private final ObjectProvider<JavaMailSender> mailSenderProvider;',
+      '    public EmailService(ObjectProvider<JavaMailSender> mailSenderProvider) {',
+      '        this.mailSenderProvider = mailSenderProvider;',
+      '    }',
+      '    public void send(String to, String subject, String body) { /* SMTP or structured log fallback */ }',
+      '}',
+      '',
+    ].join('\n');
     fileMeta[p] = { scope: 'support', purpose: 'Email delivery helper (emitted on demand)' };
   }
   if (anyHttp) {
     const p = `${pkgPath}service/support/ExternalHttpClient.java`;
-    files[p] = `package ${basePackage}.service.support;\n\n// Emitted on demand when a service calls external HTTP APIs via Spring RestClient\n`;
+    files[p] = [
+      `package ${basePackage}.service.support;`,
+      '',
+      'import org.springframework.stereotype.Component;',
+      'import org.springframework.web.client.RestClient;',
+      '',
+      '@Component',
+      'public class ExternalHttpClient {',
+      '    private final RestClient restClient = RestClient.create();',
+      '}',
+      '',
+    ].join('\n');
     fileMeta[p] = { scope: 'support', purpose: 'Spring 6 RestClient wrapper (emitted on demand)' };
   }
 

@@ -516,7 +516,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
         pendingSyncSummary = null;
         useToastStore
           .getState()
-          .showToast(`Synced ${count} workflow reference${count === 1 ? '' : 's'} to ${label}`, 'info');
+          .showToast(`Synced ${count} service reference${count === 1 ? '' : 's'} to ${label}`, 'info');
       }
     },
 

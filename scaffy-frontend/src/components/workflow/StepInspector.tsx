@@ -948,10 +948,10 @@ const MethodSignatureEditor: React.FC<{
           <div className="text-[0.65rem] font-semibold uppercase tracking-wider text-subtle">
             REST Route ({activeService?.basePath || '/api/service'})
           </div>
-          <div className="flex gap-1.5">
+          <div className="flex flex-wrap gap-1.5">
             <select
               aria-label="HTTP method"
-              className="select !w-24 !bg-surface !py-1.5 font-mono !text-xs font-semibold"
+              className="select !w-22 shrink-0 !bg-surface !py-1.5 font-mono !text-xs font-semibold"
               value={exp.httpMethod ?? 'POST'}
               onChange={(e) => setExp({ httpMethod: e.target.value as HttpMethod })}
             >
@@ -961,14 +961,14 @@ const MethodSignatureEditor: React.FC<{
             </select>
             <input
               aria-label="Route sub-path"
-              className="input flex-1 !bg-surface !py-1.5 font-mono !text-xs"
+              className="input min-w-[6.5rem] flex-1 !bg-surface !py-1.5 font-mono !text-xs"
               value={exp.subPath ?? ''}
               onChange={(e) => setExp({ subPath: e.target.value })}
               placeholder="/{id}/cancel"
             />
             <select
               aria-label="Success status code"
-              className="select !w-20 !bg-surface !py-1.5 font-mono !text-xs"
+              className="select !w-18 shrink-0 !bg-surface !py-1.5 font-mono !text-xs"
               value={exp.statusCode ?? 200}
               onChange={(e) => setExp({ statusCode: Number(e.target.value) })}
             >

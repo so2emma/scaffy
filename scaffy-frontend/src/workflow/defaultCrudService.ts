@@ -282,6 +282,7 @@ export function buildCrudOperation(
         entity: E,
         deleteById: true,
         id: '{{id}}',
+        target: '',
         orThrowNotFound: true,
       });
       const ret = f.step('control.return', 'Return 204 No Content', {

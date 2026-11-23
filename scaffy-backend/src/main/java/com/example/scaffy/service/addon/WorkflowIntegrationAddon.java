@@ -4,18 +4,20 @@ import com.example.scaffy.model.DiagramDto;
 import com.example.scaffy.model.WorkflowIntegrationSpec;
 import com.example.scaffy.service.GenContext;
 import com.example.scaffy.service.GeneratorAddon;
+import com.example.scaffy.service.codegen.SpringServiceSupportEmitter;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
  * Aligns backend Spring Boot scaffolding (Maven dependencies, Flyway migrations, and application
- * properties) with the visual workflows attached to a diagram.
+ * properties) with the visual services / workflows attached to a diagram.
  *
- * <p>Activated automatically from {@link DiagramDto#getWorkflowIntegration()} or the
- * {@code backgroundJobs} feature flag; does not add an extra manual checkbox to the UI.
+ * <p>Activated automatically from {@link DiagramDto#getServices()}, {@link DiagramDto#getWorkflowIntegration()},
+ * or the {@code backgroundJobs} feature flag; does not add an extra manual checkbox to the UI.
  */
 @Component
 public class WorkflowIntegrationAddon implements GeneratorAddon {
@@ -32,6 +34,10 @@ public class WorkflowIntegrationAddon implements GeneratorAddon {
 
     @Override
     public boolean enabled(DiagramDto diagram) {
+        SpringServiceSupportEmitter.ServiceUsageSummary svc = SpringServiceSupportEmitter.analyze(diagram);
+        if (svc.hasServices() && (svc.usesMail() || svc.usesBackgroundJobs() || svc.usesWebhookSecrets())) {
+            return true;
+        }
         WorkflowIntegrationSpec spec = diagram.getWorkflowIntegration();
         if (spec != null && spec.isHasWorkflows()) {
             return true;
@@ -42,7 +48,8 @@ public class WorkflowIntegrationAddon implements GeneratorAddon {
     @Override
     public List<String> mavenDependencies(GenContext ctx) {
         WorkflowIntegrationSpec spec = ctx.diagram().getWorkflowIntegration();
-        if (spec != null && spec.isUsesMail()) {
+        SpringServiceSupportEmitter.ServiceUsageSummary svc = SpringServiceSupportEmitter.analyze(ctx.diagram());
+        if ((spec != null && spec.isUsesMail()) || svc.usesMail()) {
             return List.of(
                     """
                     <dependency>
@@ -56,23 +63,33 @@ public class WorkflowIntegrationAddon implements GeneratorAddon {
 
     @Override
     public List<String> applicationProperties(GenContext ctx) {
+        List<String> lines = new ArrayList<>();
         WorkflowIntegrationSpec spec = ctx.diagram().getWorkflowIntegration();
-        if (spec != null && spec.isUsesMail()) {
-            return List.of(
-                    "",
-                    "# Workflow Email Delivery (defaults to structured log fallback until enabled with spring.mail.*)",
-                    "scaffy.workflows.mail.enabled=false",
-                    "scaffy.workflows.mail.from=noreply@example.com"
-            );
+        SpringServiceSupportEmitter.ServiceUsageSummary svc = SpringServiceSupportEmitter.analyze(ctx.diagram());
+        if ((spec != null && spec.isUsesMail()) || svc.usesMail()) {
+            lines.add("");
+            lines.add("# Service Email Delivery (defaults to structured log fallback until enabled with spring.mail.*)");
+            lines.add("scaffy.workflows.mail.enabled=false");
+            lines.add("scaffy.workflows.mail.from=noreply@example.com");
         }
-        return List.of();
+        if (svc.usesWebhookSecrets() && !svc.webhookSecretsByKey().isEmpty()) {
+            lines.add("");
+            lines.add("# Webhook Shared Secrets (override via environment variables in production)");
+            for (Map.Entry<String, String> entry : svc.webhookSecretsByKey().entrySet()) {
+                String envVar = entry.getKey().replaceAll("[^A-Za-z0-9]+", "_").toUpperCase() + "_SECRET";
+                lines.add("scaffy.webhooks.secrets." + entry.getKey() + "=${" + envVar + ":" + entry.getValue() + "}");
+            }
+        }
+        return lines;
     }
 
     @Override
     public Map<String, String> files(GenContext ctx) throws Exception {
         Map<String, String> files = new LinkedHashMap<>();
         WorkflowIntegrationSpec spec = ctx.diagram().getWorkflowIntegration();
+        SpringServiceSupportEmitter.ServiceUsageSummary svc = SpringServiceSupportEmitter.analyze(ctx.diagram());
         boolean needsJobsTable = (spec != null && spec.isBackgroundJobsEnabled())
+                || svc.usesBackgroundJobs()
                 || ctx.feature("backgroundJobs");
 
         if (ctx.feature("flywayMigration") && needsJobsTable) {

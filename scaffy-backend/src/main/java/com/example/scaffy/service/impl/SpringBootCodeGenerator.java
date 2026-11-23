@@ -5,6 +5,8 @@ import com.example.scaffy.service.CodeGenerator;
 import com.example.scaffy.service.DockerFileGenerator;
 import com.example.scaffy.service.GenContext;
 import com.example.scaffy.service.GeneratorAddon;
+import com.example.scaffy.service.codegen.SpringServiceCodegen;
+import com.example.scaffy.service.codegen.SpringServiceSupportEmitter;
 import freemarker.template.Configuration;
 import freemarker.template.Template;
 import freemarker.template.TemplateExceptionHandler;
@@ -164,6 +166,9 @@ public class SpringBootCodeGenerator implements CodeGenerator {
 
         Map<String, String> files = new LinkedHashMap<>();
 
+        SpringServiceSupportEmitter.ServiceUsageSummary serviceUsage = SpringServiceSupportEmitter.analyze(diagram);
+        rootModel.put("hasBusinessException", serviceUsage.usesBusinessException());
+
         // Addons declare pom dependencies and property lines before those two files are rendered,
         // which is what lets them stay out of the shared templates entirely.
         collectAddonContributions(diagram, prep, rootModel);
@@ -178,6 +183,16 @@ public class SpringBootCodeGenerator implements CodeGenerator {
         files.put(packagePath + diagram.getProjectName() + "Application.java", renderTemplateToString("Application.java.ftl", rootModel));
         files.put(packagePath + "exception/ResourceNotFoundException.java", renderTemplateToString("ResourceNotFoundException.java.ftl", rootModel));
         files.put(packagePath + "exception/GlobalExceptionHandler.java", renderTemplateToString("GlobalExceptionHandler.java.ftl", rootModel));
+
+        boolean useServiceCodegen = diagram.getServices() != null;
+        Set<String> declaredEntityServices = new HashSet<>();
+        if (useServiceCodegen) {
+            for (ServiceSpecDto svc : diagram.getServices()) {
+                if (svc != null && "entity".equalsIgnoreCase(svc.getKind()) && svc.getEntityName() != null) {
+                    declaredEntityServices.add(svc.getEntityName());
+                }
+            }
+        }
 
         for (int i = 0; i < diagram.getEntities().size(); i++) {
             EntityDto entity = diagram.getEntities().get(i);
@@ -195,14 +210,34 @@ public class SpringBootCodeGenerator implements CodeGenerator {
             files.put(packagePath + "dto/" + name + "RequestDto.java", renderTemplateToString("RequestDto.java.ftl", entityModel));
             files.put(packagePath + "dto/" + name + "ResponseDto.java", renderTemplateToString("ResponseDto.java.ftl", entityModel));
             files.put(packagePath + "mapper/" + name + "Mapper.java", renderTemplateToString("Mapper.java.ftl", entityModel));
-            files.put(packagePath + "repository/" + name + "Repository.java", renderTemplateToString("Repository.java.ftl", entityModel));
-            files.put(packagePath + "service/" + name + "Service.java", renderTemplateToString("Service.java.ftl", entityModel));
-            files.put(packagePath + "service/impl/" + name + "ServiceImpl.java", renderTemplateToString("ServiceImpl.java.ftl", entityModel));
-            files.put(packagePath + "controller/" + name + "Controller.java", renderTemplateToString("Controller.java.ftl", entityModel));
+
+            if (!useServiceCodegen) {
+                files.put(packagePath + "repository/" + name + "Repository.java", renderTemplateToString("Repository.java.ftl", entityModel));
+                files.put(packagePath + "service/" + name + "Service.java", renderTemplateToString("Service.java.ftl", entityModel));
+                files.put(packagePath + "service/impl/" + name + "ServiceImpl.java", renderTemplateToString("ServiceImpl.java.ftl", entityModel));
+                files.put(packagePath + "controller/" + name + "Controller.java", renderTemplateToString("Controller.java.ftl", entityModel));
+            } else if (!declaredEntityServices.contains(name)) {
+                // Entity not explicitly listed in diagram.services -> fall back to standard CRUD templates
+                files.put(packagePath + "service/" + name + "Service.java", renderTemplateToString("Service.java.ftl", entityModel));
+                files.put(packagePath + "service/impl/" + name + "ServiceImpl.java", renderTemplateToString("ServiceImpl.java.ftl", entityModel));
+                files.put(packagePath + "controller/" + name + "Controller.java", renderTemplateToString("Controller.java.ftl", entityModel));
+            }
         }
 
-        if (diagram.isGenerateTestStubs()) {
-            String testPath = "src/test/java/" + diagram.getBasePackage().replace('.', '/') + "/service/";
+        String testPath = "src/test/java/" + diagram.getBasePackage().replace('.', '/') + "/service/";
+        if (useServiceCodegen) {
+            SpringServiceCodegen.GeneratedServicesResult svcRes =
+                    SpringServiceCodegen.generate(diagram, preparedEntities, packagePath, testPath);
+            files.putAll(svcRes.files());
+            if (diagram.isGenerateTestStubs()) {
+                for (int i = 0; i < diagram.getEntities().size(); i++) {
+                    String name = diagram.getEntities().get(i).getName();
+                    if (!declaredEntityServices.contains(name)) {
+                        files.put(testPath + name + "ServiceImplTest.java", renderTemplateToString("ServiceImplTest.java.ftl", preparedEntities.get(i)));
+                    }
+                }
+            }
+        } else if (diagram.isGenerateTestStubs()) {
             for (int i = 0; i < diagram.getEntities().size(); i++) {
                 String name = diagram.getEntities().get(i).getName();
                 files.put(testPath + name + "ServiceImplTest.java", renderTemplateToString("ServiceImplTest.java.ftl", preparedEntities.get(i)));

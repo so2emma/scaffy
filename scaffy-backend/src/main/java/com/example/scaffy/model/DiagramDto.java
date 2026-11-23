@@ -22,6 +22,10 @@ public class DiagramDto {
     private String targetFramework;
     private Map<String, Boolean> enabledFeatures;
     private WorkflowIntegrationSpec workflowIntegration;
+    /** Optional visual service definitions (entity CRUD + custom operations + standalone services). When null, default CRUD is generated for every entity. */
+    private List<ServiceSpecDto> services;
+    /** Optional reusable entity enum state machines referenced by service operations. */
+    private List<StateMachineSpecDto> stateMachines;
 
     // Manual constructor for backward compatibility in tests
     public DiagramDto(String projectName, String basePackage, List<EntityDto> entities, List<RelationshipDto> relationships) {

@@ -5,11 +5,15 @@ import com.example.scaffy.model.FeatureDescriptor;
 import com.example.scaffy.model.WorkflowIntegrationSpec;
 import com.example.scaffy.service.GenContext;
 import com.example.scaffy.service.GeneratorAddon;
+import com.example.scaffy.service.codegen.SpringServiceSupportEmitter;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Adds authentication and role-based authorization to generated Spring Boot applications.
@@ -129,28 +133,39 @@ public class AuthRolesAddon implements GeneratorAddon {
 
     private Map<String, Object> buildModel(GenContext ctx) {
         Map<String, Object> model = new HashMap<>(ctx.rootModel());
+        SpringServiceSupportEmitter.ServiceUsageSummary svc = SpringServiceSupportEmitter.analyze(ctx.diagram());
         
-        // Add entity controller paths for URL-based security rules
-        List<String> entityPaths = ctx.diagram().getEntities().stream()
-                .map(e -> "/api/" + toKebabCase(e.getName()) + "/**")
-                .toList();
-        model.put("entityApiPaths", entityPaths);
+        // Add entity & standalone service controller paths for URL-based security rules
+        Set<String> apiPaths = new LinkedHashSet<>();
+        if (svc.hasServices() && !svc.restBasePaths().isEmpty()) {
+            apiPaths.addAll(svc.restBasePaths());
+        } else {
+            ctx.diagram().getEntities().forEach(e -> apiPaths.add("/api/" + toKebabCase(e.getName()) + "/**"));
+        }
+        model.put("entityApiPaths", new ArrayList<>(apiPaths));
 
         WorkflowIntegrationSpec wf = ctx.diagram().getWorkflowIntegration();
         boolean workflowBackgroundJobs = (wf != null && wf.isBackgroundJobsEnabled())
+                || svc.usesBackgroundJobs()
                 || ctx.feature("backgroundJobs");
         boolean hasWorkflowApis = wf != null && wf.getApiPaths() != null && !wf.getApiPaths().isEmpty();
-        List<String> secretWebhookPaths = wf != null && wf.getSecretWebhookPaths() != null
-                ? wf.getSecretWebhookPaths().stream().map(this::sanitizeRoutePath).filter(p -> !p.isEmpty()).distinct().toList()
-                : List.of();
-        List<String> publicWebhookPaths = wf != null && wf.getPublicWebhookPaths() != null
-                ? wf.getPublicWebhookPaths().stream().map(this::sanitizeRoutePath).filter(p -> !p.isEmpty()).distinct().toList()
-                : List.of();
+
+        Set<String> secretSet = new LinkedHashSet<>();
+        if (wf != null && wf.getSecretWebhookPaths() != null) {
+            wf.getSecretWebhookPaths().stream().map(this::sanitizeRoutePath).filter(p -> !p.isEmpty()).forEach(secretSet::add);
+        }
+        svc.secretWebhookPaths().stream().map(this::sanitizeRoutePath).filter(p -> !p.isEmpty()).forEach(secretSet::add);
+
+        Set<String> publicSet = new LinkedHashSet<>();
+        if (wf != null && wf.getPublicWebhookPaths() != null) {
+            wf.getPublicWebhookPaths().stream().map(this::sanitizeRoutePath).filter(p -> !p.isEmpty()).forEach(publicSet::add);
+        }
+        svc.publicWebhookPaths().stream().map(this::sanitizeRoutePath).filter(p -> !p.isEmpty()).forEach(publicSet::add);
 
         model.put("workflowBackgroundJobs", workflowBackgroundJobs);
         model.put("hasWorkflowApis", hasWorkflowApis);
-        model.put("workflowSecretWebhookPaths", secretWebhookPaths);
-        model.put("workflowPublicWebhookPaths", publicWebhookPaths);
+        model.put("workflowSecretWebhookPaths", new ArrayList<>(secretSet));
+        model.put("workflowPublicWebhookPaths", new ArrayList<>(publicSet));
         
         return model;
     }

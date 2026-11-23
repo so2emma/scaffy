@@ -1338,19 +1338,23 @@ export const StepInspector: React.FC<{ node: WFNode; issues: Issue[]; entities: 
     <div className="flex h-full flex-col">
       <div className="flex items-start gap-3 border-b border-border px-4 py-3">
         <span
-          className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md"
+          className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md"
           style={{ background: `${color}1f`, color }}
         >
           <Icon size={16} aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
+          <div className="mb-1 text-[0.62rem] font-semibold uppercase tracking-wider text-subtle">
+            Step settings · {def.label}
+          </div>
           <input
             aria-label="Step name"
             value={node.data.title}
             onChange={(e) => updateTitle(node.id, e.target.value)}
-            className="w-full rounded border border-transparent bg-transparent px-1 py-0.5 text-sm font-semibold text-content outline-none hover:border-border focus:border-border-focus"
+            title="Click to rename step"
+            className="w-full rounded border border-border/60 bg-surface-2/40 px-2 py-0.5 text-sm font-semibold text-content outline-none transition-colors hover:border-border-strong focus:border-border-focus focus:bg-surface"
           />
-          <p className="px-1 text-xs text-muted">{def.description}</p>
+          <p className="mt-1 text-xs text-muted">{def.description}</p>
         </div>
         <button
           type="button"

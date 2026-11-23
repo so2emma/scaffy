@@ -1,14 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  ArrowRight,
   Box,
   Check,
   Database,
   GitBranch,
   Layers,
   Plus,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { describeCron } from '../../workflow/nodeDefs';
@@ -642,7 +640,6 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
                   </button>
                   <button type="button" onClick={confirmMappedTemplate} className="btn btn-accent btn-sm">
                     Apply with mapping
-                    <ArrowRight size={13} aria-hidden="true" />
                   </button>
                 </div>
               </div>
@@ -652,7 +649,7 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
                   <section data-testid="entity-recipes-section" className="space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5">
-                        <Sparkles size={14} className="text-accent" aria-hidden="true" />
+                        <Layers size={14} className="text-accent" aria-hidden="true" />
                         <h3 className="text-sm font-semibold text-content">
                           Service Recipes for {activeRecipeEntity.name}
                         </h3>
@@ -678,7 +675,9 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
                       )}
                     </div>
                     <p className="text-xs text-muted">
-                      Adds a pre-wired method straight into <strong className="text-content">{activeRecipeEntity.name}Service</strong> using your entity&apos;s actual fields and enums.
+                      Adds a pre-wired method straight into{' '}
+                      <strong className="text-content">{activeRecipeEntity.name}Service</strong>{' '}
+                      using your entity&apos;s actual fields and enums.
                     </p>
                     <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
                       {entityRecipes.map((recipe) => (
@@ -718,7 +717,7 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
                               }}
                               className="btn btn-accent btn-sm !py-1"
                             >
-                              Add to service <ArrowRight size={12} aria-hidden="true" />
+                              Add to service
                             </button>
                           </div>
                         </article>
@@ -802,7 +801,7 @@ export const NewWorkflowDialog: React.FC<NewWorkflowDialogProps> = ({
                                 onClose();
                               }}
                             >
-                              Use <ArrowRight size={13} aria-hidden="true" />
+                              Use template
                             </button>
                           </div>
                         </article>

@@ -59,6 +59,8 @@ const kebab = (s: string) =>
 
 const camel = (s: string) => (s ? s.charAt(0).toLowerCase() + s.slice(1) : 'record');
 
+const withArticle = (word: string) => (/^[aeiou]/i.test(word.trim()) ? `an ${word}` : `a ${word}`);
+
 function findEmailPath(entity: ErdEntity, allEntities: ErdEntity[]): { path: string; label: string } | null {
   const direct = entity.attributes.find(
     (a) => a.type === 'String' && (a.validation?.email || a.name.toLowerCase().includes('email')),
@@ -119,8 +121,8 @@ export function buildEntityRecipes(entity: ErdEntity, allEntities: ErdEntity[]):
     title: `On ${entName} created → validate & notify`,
     badge: 'Record event',
     description: emailInfo
-      ? `When a ${entName} is created, checks ${emailInfo.label} and sends a confirmation email automatically.`
-      : `When a ${entName} is created, validates key fields and notifies operations by email.`,
+      ? `When ${withArticle(entName)} is created, checks ${emailInfo.label} and sends a confirmation email automatically.`
+      : `When ${withArticle(entName)} is created, validates key fields and notifies operations by email.`,
     highlights: [
       `On ${entName} created`,
       emailInfo ? `Uses {{${emailInfo.path}}}` : 'Email alert',
@@ -284,7 +286,7 @@ export function buildEntityRecipes(entity: ErdEntity, allEntities: ErdEntity[]):
     id: `recipe-api-${slug}`,
     title: `Custom API action on ${entName}`,
     badge: 'API call',
-    description: `Exposes POST /api/workflows/update-${slug} to load a ${entName} by ID, guard existence, update it, and return the result.`,
+    description: `Exposes POST /api/workflows/update-${slug} to load ${withArticle(entName)} by ID, guard existence, update it, and return the result.`,
     highlights: ['Find by ID', 'Existence guard', 'Update & return'],
     build: () => {
       const f = new RecipeFlow();
@@ -326,7 +328,7 @@ export function buildEntityRecipes(entity: ErdEntity, allEntities: ErdEntity[]):
       return {
         workflow: f.done(
           `Update ${entName} action`,
-          `Loads a ${entName} by ID, updates fields inside a transaction, and returns it.`,
+          `Loads ${withArticle(entName)} by ID, updates fields inside a transaction, and returns it.`,
         ),
       };
     },

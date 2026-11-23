@@ -89,7 +89,7 @@ const subscribeNarrowViewport = (cb: () => void) => {
 const getNarrowViewportSnapshot = () => window.matchMedia('(max-width: 719px)').matches;
 const getNarrowViewportServerSnapshot = () => false;
 
-/** Where a step added from the palette goes: after the selected step, else at the end of the main path. */
+/** Where a step added from the palette goes: after the selected step, or cleanly inserted before any terminal Return/Stop/Throw node. */
 function appendTarget(wf: Workflow): AddStepTarget {
   const free = (id: string) => {
     const n = wf.nodes.find((x) => x.id === id);
@@ -103,6 +103,8 @@ function appendTarget(wf: Workflow): AddStepTarget {
     if (f) return { after: f };
     const out = getNodeDef(sel.data.kind).outputs[0];
     if (out) return { after: { nodeId: sel.id, handle: out.id } };
+    const incomingToSel = wf.edges.find((e) => e.target === sel.id);
+    if (incomingToSel) return { edgeId: incomingToSel.id };
   }
   // Follow the first output from the trigger to the end of the chain.
   let cur = triggerOf(wf);
@@ -112,7 +114,13 @@ function appendTarget(wf: Workflow): AddStepTarget {
     const f = free(cur.id);
     if (f) return { after: f };
     const next = wf.edges.find((e) => e.source === cur!.id);
-    cur = next ? wf.nodes.find((n) => n.id === next.target) : undefined;
+    if (!next) {
+      // Terminal node (Return / Stop / Throw): insert right before it so the new step stays connected!
+      const inc = wf.edges.find((e) => e.target === cur!.id);
+      if (inc) return { edgeId: inc.id };
+      break;
+    }
+    cur = wf.nodes.find((n) => n.id === next.target);
   }
   return { position: { x: 0, y: (wf.nodes.reduce((m, n) => Math.max(m, n.position.y), 0) || 0) + 160 } };
 }
@@ -125,7 +133,8 @@ const Tool: React.FC<{
   children: React.ReactNode;
   text?: string;
   badge?: string | number;
-}> = ({ onClick, label, disabled, active, children, text, badge }) => (
+  secondaryLabel?: boolean;
+}> = ({ onClick, label, disabled, active, children, text, badge, secondaryLabel }) => (
   <button
     type="button"
     onClick={onClick}
@@ -138,25 +147,12 @@ const Tool: React.FC<{
     }`}
   >
     {children}
-    {text && <span className="hidden @[860px]:inline">{text}</span>}
+    {text && <span className={secondaryLabel ? 'hidden @[920px]:inline' : 'hidden @[620px]:inline'}>{text}</span>}
     {badge !== undefined && (
       <span className="rounded bg-surface-3 px-1 font-mono text-[0.62rem] text-muted">{badge}</span>
     )}
   </button>
 );
-
-const FitViewTool: React.FC = () => {
-  const { fitView } = useReactFlow();
-  return (
-    <Tool
-      onClick={() => fitView({ padding: 0.18, maxZoom: 1, duration: 220 })}
-      label="Fit workflow to view"
-      text="Fit"
-    >
-      <Maximize2 size={14} aria-hidden="true" />
-    </Tool>
-  );
-};
 
 /** Compact overflow menu for secondary canvas controls when toolbar width < 540px. */
 const ToolbarOverflowMenu: React.FC<{
@@ -173,7 +169,7 @@ const ToolbarOverflowMenu: React.FC<{
 }> = ({ open, onToggle, onClose, canUndo, canRedo, onUndo, onRedo, onTidy, enabled, onToggleEnabled }) => {
   const { fitView } = useReactFlow();
   return (
-    <div className="relative @[540px]:hidden">
+    <div className="relative @[900px]:hidden">
       <button
         type="button"
         onClick={onToggle}
@@ -318,7 +314,9 @@ const LeftRail: React.FC<{
   const addStep = useWorkflowStore((s) => s.addStep);
   const setPanel = useWorkflowUi((s) => s.setPanel);
   const wf = useActiveWorkflow();
+  const [railTab, setRailTab] = useState<'services' | 'steps'>('services');
   const [filter, setFilter] = useState('');
+  const [stepFilter, setStepFilter] = useState('');
   const [confirmDeleteOpId, setConfirmDeleteOpId] = useState<string | null>(null);
   const [confirmServiceId, setConfirmServiceId] = useState<string | null>(null);
   const steps = NODE_DEFS.filter((d) => !isTrigger(d.kind));
@@ -559,6 +557,11 @@ const LeftRail: React.FC<{
                         <span className={`min-w-0 flex-1 truncate font-mono text-xs ${on ? 'font-semibold' : ''}`}>
                           {displayName}
                         </span>
+                        {!op.enabled && (
+                          <span className="shrink-0 rounded bg-surface-3 px-1 text-[0.58rem] font-medium text-subtle">
+                            Off
+                          </span>
+                        )}
                         {op.crudRole && op.customized && (
                           <span
                             className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning"
@@ -577,7 +580,9 @@ const LeftRail: React.FC<{
 
                       <div
                         className={`absolute right-1 top-1 gap-0.5 ${
-                          confirmDeleteOpId === op.id ? 'flex' : 'hidden group-focus-within:flex group-hover:flex'
+                          confirmDeleteOpId === op.id || on
+                            ? 'flex'
+                            : 'hidden group-focus-within:flex group-hover:flex'
                         }`}
                       >
                         {confirmDeleteOpId === op.id ? (
@@ -653,8 +658,11 @@ const LeftRail: React.FC<{
     );
   };
 
+  const activeRailTab = wf ? railTab : 'services';
+  const stepQ = stepFilter.trim().toLowerCase();
+
   return (
-    <aside className="flex w-60 shrink-0 flex-col border-r border-border bg-surface lg:w-68" aria-label="Services">
+    <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-surface lg:w-68" aria-label="Services">
       <div className="flex items-center justify-between px-3 pb-2 pt-3">
         <h2 className="text-xs font-semibold uppercase tracking-wider text-subtle">Services</h2>
         <div className="flex gap-0.5">
@@ -679,100 +687,174 @@ const LeftRail: React.FC<{
         </div>
       </div>
 
-      {(services.length >= 2 || workflows.length >= 5) && (
-        <div className="px-2 pb-1.5">
-          <div className="relative flex items-center">
-            <Search size={12} className="pointer-events-none absolute left-2.5 text-subtle" aria-hidden="true" />
-            <input
-              type="text"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder="Filter services or methods…"
-              aria-label="Filter services or methods"
-              className="input !py-1 !pl-7 !text-xs"
-            />
+      {/* Full-height segmented switcher between Services tree and Add Steps palette */}
+      {wf && (
+        <div className="px-2.5 pb-2">
+          <div
+            role="tablist"
+            aria-label="Sidebar view"
+            className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-surface-2 p-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeRailTab === 'services'}
+              onClick={() => setRailTab('services')}
+              className={`flex items-center justify-center gap-1 rounded-md py-1 text-xs font-medium transition-colors ${
+                activeRailTab === 'services'
+                  ? 'bg-surface text-accent shadow-xs'
+                  : 'text-muted hover:text-content'
+              }`}
+            >
+              <span>Services</span>
+              <span className="rounded bg-surface-3 px-1 font-mono text-[0.6rem] text-muted">
+                {services.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeRailTab === 'steps'}
+              onClick={() => setRailTab('steps')}
+              className={`flex items-center justify-center gap-1 rounded-md py-1 text-xs font-medium transition-colors ${
+                activeRailTab === 'steps'
+                  ? 'bg-surface text-accent shadow-xs'
+                  : 'text-muted hover:text-content'
+              }`}
+            >
+              <Plus size={11} aria-hidden="true" />
+              <span>Add Steps</span>
+            </button>
           </div>
         </div>
       )}
 
-      <div className="scroll-thin max-h-[54%] space-y-3 overflow-y-auto px-2 pb-2">
-        {services.length === 0 && (
-          <p className="px-2 py-3 text-xs text-muted">
-            Add entities in the ERD Designer to auto-scaffold their CRUD services, or create a standalone Application Service.
-          </p>
-        )}
-
-        {entityServices.length > 0 && (
-          <section aria-label="Entity Services" className="space-y-1">
-            <div className="px-1.5 text-[0.62rem] font-semibold uppercase tracking-wider text-subtle">
-              Entity Services ({entityServices.length})
-            </div>
-            {entityServices.map(renderServiceGroup)}
-          </section>
-        )}
-
-        <section aria-label="Application Services" className="space-y-1">
-          <div className="flex items-center justify-between px-1.5">
-            <span className="text-[0.62rem] font-semibold uppercase tracking-wider text-subtle">
-              Application Services ({standaloneServices.length})
-            </span>
-            <button
-              type="button"
-              data-testid="new-standalone-service-btn"
-              onClick={onNewService}
-              className="rounded px-1 py-0.5 text-[0.62rem] font-medium text-accent hover:bg-surface-hover"
-            >
-              + Service
-            </button>
-          </div>
-          {standaloneServices.length === 0 ? (
-            <p className="px-1.5 text-[0.68rem] text-subtle">
-              Orchestration or cross-entity services (e.g. CheckoutService).
-            </p>
-          ) : (
-            standaloneServices.map(renderServiceGroup)
-          )}
-        </section>
-      </div>
-
-      {wf && (
-        <div className="flex min-h-0 flex-1 flex-col border-t border-border">
-          <div className="px-3 pb-1 pt-2.5">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-subtle">Add a step</h2>
-            <p className="text-[0.68rem] text-muted">Click to append after selected step, or drag onto canvas.</p>
-          </div>
-          <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-            {(['data', 'logic', 'control', 'integration'] as const).map((cat) => (
-              <div key={cat} className="mt-2">
-                <div className="px-1 pb-1 text-[0.65rem] font-semibold uppercase tracking-wider" style={{ color: CATEGORY_META[cat].color }}>
-                  {CATEGORY_META[cat].label}
-                </div>
-                {steps
-                  .filter((d) => d.category === cat)
-                  .map((d) => {
-                    const Icon = ICONS[d.icon];
-                    return (
-                      <button
-                        key={d.kind}
-                        type="button"
-                        draggable
-                        onDragStart={(e) => {
-                          e.dataTransfer.setData(DRAG_MIME, d.kind);
-                          e.dataTransfer.effectAllowed = 'copy';
-                        }}
-                        onClick={() => addStep(d.kind, appendTarget(wf)) && setPanel('step')}
-                        title={d.description}
-                        className="flex w-full cursor-grab items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-content hover:bg-surface-hover active:cursor-grabbing"
-                      >
-                        <Icon size={13} style={{ color: CATEGORY_META[cat].color }} className="shrink-0" aria-hidden="true" />
-                        <span className="truncate">{d.label}</span>
-                      </button>
-                    );
-                  })}
+      {activeRailTab === 'services' ? (
+        <>
+          {(services.length >= 2 || workflows.length >= 5) && (
+            <div className="px-2.5 pb-2">
+              <div className="relative flex items-center">
+                <Search size={12} className="pointer-events-none absolute left-2.5 text-subtle" aria-hidden="true" />
+                <input
+                  type="text"
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                  placeholder="Filter services or methods…"
+                  aria-label="Filter services or methods"
+                  className="input !py-1 !pl-7 !text-xs"
+                />
               </div>
-            ))}
+            </div>
+          )}
+
+          <div className="scroll-thin min-h-0 flex-1 space-y-3 overflow-y-auto px-2 pb-4">
+            {services.length === 0 && (
+              <p className="px-2 py-3 text-xs text-muted">
+                Add entities in the ERD Designer to auto-scaffold their CRUD services, or create a standalone Application Service.
+              </p>
+            )}
+
+            {entityServices.length > 0 && (
+              <section aria-label="Entity Services" className="space-y-1">
+                <div className="px-1.5">
+                  <div className="text-[0.62rem] font-semibold uppercase tracking-wider text-subtle">
+                    Entity Services ({entityServices.length})
+                  </div>
+                  <p className="text-[0.65rem] text-subtle">
+                    Auto-generated CRUD · click to customize or delete
+                  </p>
+                </div>
+                {entityServices.map(renderServiceGroup)}
+              </section>
+            )}
+
+            <section aria-label="Application Services" className="space-y-1 border-t border-border/60 pt-2.5">
+              <div className="flex items-center justify-between px-1.5">
+                <span className="text-[0.62rem] font-semibold uppercase tracking-wider text-subtle">
+                  Application Services ({standaloneServices.length})
+                </span>
+                <button
+                  type="button"
+                  data-testid="new-standalone-service-btn"
+                  onClick={onNewService}
+                  className="rounded px-1.5 py-0.5 text-[0.64rem] font-medium text-accent hover:bg-surface-hover"
+                >
+                  + Service
+                </button>
+              </div>
+              {standaloneServices.length === 0 ? (
+                <p className="px-1.5 text-[0.68rem] leading-relaxed text-subtle">
+                  Cross-entity orchestration services (e.g. CheckoutService).
+                </p>
+              ) : (
+                standaloneServices.map(renderServiceGroup)
+              )}
+            </section>
           </div>
-        </div>
+        </>
+      ) : (
+        wf && (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="px-2.5 pb-2">
+              <div className="relative flex items-center">
+                <Search size={12} className="pointer-events-none absolute left-2.5 text-subtle" aria-hidden="true" />
+                <input
+                  type="text"
+                  value={stepFilter}
+                  onChange={(e) => setStepFilter(e.target.value)}
+                  placeholder="Search steps to add…"
+                  aria-label="Filter step palette"
+                  className="input !py-1 !pl-7 !text-xs"
+                />
+              </div>
+              <p className="mt-1.5 px-0.5 text-[0.66rem] text-muted">
+                Click a step to append it, or drag directly onto the canvas.
+              </p>
+            </div>
+            <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-4">
+              {(['data', 'logic', 'control', 'integration'] as const).map((cat) => {
+                const catSteps = steps.filter(
+                  (d) =>
+                    d.category === cat &&
+                    (!stepQ ||
+                      d.label.toLowerCase().includes(stepQ) ||
+                      d.description.toLowerCase().includes(stepQ)),
+                );
+                if (catSteps.length === 0) return null;
+                return (
+                  <div key={cat} className="mt-2.5 first:mt-0.5">
+                    <div
+                      className="px-1.5 pb-1 text-[0.65rem] font-semibold uppercase tracking-wider"
+                      style={{ color: CATEGORY_META[cat].color }}
+                    >
+                      {CATEGORY_META[cat].label}
+                    </div>
+                    {catSteps.map((d) => {
+                      const Icon = ICONS[d.icon];
+                      return (
+                        <button
+                          key={d.kind}
+                          type="button"
+                          draggable
+                          onDragStart={(e) => {
+                            e.dataTransfer.setData(DRAG_MIME, d.kind);
+                            e.dataTransfer.effectAllowed = 'copy';
+                          }}
+                          onClick={() => addStep(d.kind, appendTarget(wf)) && setPanel('step')}
+                          title={d.description}
+                          className="flex w-full cursor-grab items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-content hover:bg-surface-hover active:cursor-grabbing"
+                        >
+                          <Icon size={13} style={{ color: CATEGORY_META[cat].color }} className="shrink-0" aria-hidden="true" />
+                          <span className="truncate">{d.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )
       )}
     </aside>
   );
@@ -921,10 +1003,11 @@ const Canvas: React.FC<{ wf: Workflow; showMinimap: boolean }> = ({ wf, showMini
               pannable
               zoomable
               position="bottom-right"
-              style={{ width: 152, height: 102 }}
-              nodeColor={(n) =>
-                CATEGORY_META[getNodeDef((n.data as Workflow['nodes'][number]['data']).kind).category].color
-              }
+              maskColor="color-mix(in srgb, var(--c-canvas) 65%, transparent)"
+              style={{ background: 'var(--c-surface)', width: 148, height: 96 }}
+              nodeColor="var(--c-border-strong)"
+              nodeStrokeColor="var(--c-accent)"
+              nodeStrokeWidth={2}
             />
           </div>
         )}
@@ -1285,7 +1368,7 @@ export const WorkflowWorkspace: React.FC = () => {
                   {activeService && (
                     <span
                       data-testid="active-service-breadcrumb"
-                      className="hidden shrink-0 items-center gap-1 rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[0.7rem] font-medium text-muted @[420px]:inline-flex"
+                      className="hidden shrink-0 items-center gap-1 rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[0.7rem] font-medium text-muted @[860px]:inline-flex"
                     >
                       {activeService.name}
                     </span>
@@ -1294,45 +1377,60 @@ export const WorkflowWorkspace: React.FC = () => {
                     aria-label="Operation name"
                     value={wf.name}
                     onChange={(e) => rename(wf.id, e.target.value)}
-                    className="min-w-[5rem] max-w-[16rem] flex-1 rounded-md border border-transparent bg-transparent px-1.5 py-0.5 font-mono text-sm font-semibold text-content outline-none hover:border-border focus:border-border-focus"
+                    title="Click to rename operation"
+                    className="min-w-[4.5rem] max-w-[13rem] flex-1 rounded-md border border-border/60 bg-surface-2/40 px-2 py-0.5 font-mono text-sm font-semibold text-content outline-none transition-colors hover:border-border-strong focus:border-border-focus focus:bg-surface"
                   />
                   {wf.crudRole && wf.customized && activeBoundEntity && (
-                    confirmReset ? (
-                      <div className="flex shrink-0 items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            resetOperationToDefault(wf.id, activeBoundEntity);
-                            setConfirmReset(false);
-                            showToast(`Reset ${activeService?.name}.${wf.crudRole} to default CRUD`, 'info');
-                          }}
-                          className="rounded bg-warning px-1.5 py-0.5 text-[0.65rem] font-semibold text-white"
-                        >
-                          Confirm reset
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmReset(false)}
-                          className="rounded border border-border bg-surface px-1.5 py-0.5 text-[0.65rem] text-muted"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    ) : (
+                    <div className="relative shrink-0">
                       <button
                         type="button"
                         data-testid="reset-crud-default-btn"
-                        onClick={() => setConfirmReset(true)}
+                        onClick={() => {
+                          setShowIssues(false);
+                          setShowEntitiesMenu(false);
+                          setConfirmReset((v) => !v);
+                        }}
+                        aria-expanded={confirmReset}
                         title="Reset this CRUD operation back to its clean standard Spring Boot implementation"
-                        className="hidden shrink-0 items-center gap-1 rounded-md border border-warning/35 bg-warning/10 px-1.5 py-0.5 text-[0.68rem] font-medium text-warning hover:bg-warning/20 @[680px]:inline-flex"
+                        className="hidden shrink-0 items-center gap-1 rounded-md border border-warning/35 bg-warning/10 px-1.5 py-0.5 text-[0.68rem] font-medium text-warning hover:bg-warning/20 @[640px]:inline-flex"
                       >
                         <RotateCcw size={11} aria-hidden="true" />
-                        <span>Reset default</span>
+                        <span>Reset<span className="hidden @[960px]:inline"> default</span></span>
                       </button>
-                    )
+                      {confirmReset && (
+                        <div className="absolute left-0 top-9 z-30 w-56 rounded-lg border border-border bg-surface p-2.5 shadow-xl">
+                          <p className="text-xs text-content">
+                            Restore <strong className="font-mono">{wf.crudRole}</strong> to default CRUD?
+                          </p>
+                          <p className="mt-0.5 text-[0.68rem] text-muted">
+                            Replaces custom steps with the clean standard implementation.
+                          </p>
+                          <div className="mt-2 flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmReset(false)}
+                              className="rounded border border-border bg-surface px-2 py-1 text-[0.68rem] font-medium text-muted hover:text-content"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                resetOperationToDefault(wf.id, activeBoundEntity);
+                                setConfirmReset(false);
+                                showToast(`Reset ${activeService?.name}.${wf.crudRole} to default CRUD`, 'info');
+                              }}
+                              className="rounded bg-warning px-2 py-1 text-[0.68rem] font-semibold text-white hover:opacity-90"
+                            >
+                              Confirm reset
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   )}
                   <label
-                    className="hidden shrink-0 cursor-pointer items-center gap-1 px-1 text-xs text-muted @[540px]:flex"
+                    className="hidden shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-border/70 bg-surface-2/50 px-2 py-0.5 text-xs text-muted hover:border-border-strong hover:text-content @[600px]:flex"
                     title="Disabled methods are omitted from generated service & controller code"
                   >
                     <input
@@ -1341,7 +1439,7 @@ export const WorkflowWorkspace: React.FC = () => {
                       onChange={(e) => setEnabled(wf.id, e.target.checked)}
                       className="h-3.5 w-3.5 accent-[var(--c-accent)]"
                     />
-                    <span className="hidden @[860px]:inline">Enabled</span>
+                    <span>Enabled</span>
                   </label>
 
                   <span role="separator" aria-orientation="vertical" className="mx-0.5 hidden h-4 border-l border-border @[540px]:block" />
@@ -1421,29 +1519,26 @@ export const WorkflowWorkspace: React.FC = () => {
 
                 {/* Right cluster: canvas history/layout + right-drawer panels + narrow overflow */}
                 <div className="flex shrink-0 items-center gap-1">
-                  <div role="group" aria-label="History and layout" className="hidden items-center gap-0.5 @[540px]:flex">
+                  <div role="group" aria-label="History and layout" className="hidden items-center gap-0.5 @[900px]:flex">
                     <Tool onClick={undo} label="Undo (Ctrl+Z)" disabled={!history?.past.length}>
                       <Undo2 size={14} aria-hidden="true" />
                     </Tool>
                     <Tool onClick={redo} label="Redo (Ctrl+Shift+Z)" disabled={!history?.future.length}>
                       <Redo2 size={14} aria-hidden="true" />
                     </Tool>
-                    <Tool onClick={tidy} label="Tidy up layout" text="Tidy">
+                    <Tool onClick={tidy} label="Tidy up layout" text="Tidy" secondaryLabel>
                       <LayoutGrid size={14} aria-hidden="true" />
                     </Tool>
-                    <FitViewTool />
-                    <div className="hidden @[640px]:block">
-                      <Tool
-                        onClick={() => setShowMinimap((m) => !m)}
-                        label={showMinimap ? 'Hide minimap' : 'Show minimap'}
-                        active={showMinimap}
-                      >
-                        <MapIcon size={14} aria-hidden="true" />
-                      </Tool>
-                    </div>
+                    <Tool
+                      onClick={() => setShowMinimap((m) => !m)}
+                      label={showMinimap ? 'Hide minimap' : 'Show minimap'}
+                      active={showMinimap}
+                    >
+                      <MapIcon size={14} aria-hidden="true" />
+                    </Tool>
                   </div>
 
-                  <span role="separator" aria-orientation="vertical" className="mx-0.5 hidden h-4 border-l border-border @[540px]:block" />
+                  <span role="separator" aria-orientation="vertical" className="mx-0.5 hidden h-4 border-l border-border @[900px]:block" />
 
                   <div role="group" aria-label="Workflow panels" className="flex items-center gap-0.5">
                     <Tool

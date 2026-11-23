@@ -350,6 +350,23 @@ test('responsive layout, framework banner, and visual inspection across Dark, Li
   await banner.getByRole('button', { name: /Switch to Spring Boot/ }).click();
   await expect(banner).toBeHidden();
 
+  // 1024x768 light mode with customized CRUD + problem: zero toolbar overlap between left and right clusters
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.getByRole('tab', { name: 'Add Steps' }).click();
+  await page.getByRole('button', { name: 'Find records' }).click();
+  await page.getByRole('button', { name: 'Close panel' }).click();
+  await page.waitForTimeout(200);
+  const toolbarOverflow1024 = await page
+    .getByTestId('workflow-toolbar')
+    .evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+  expect(toolbarOverflow1024).toBe(false);
+  const statusBox = await page.getByTestId('wf-status').boundingBox();
+  const statesBox = await page.getByRole('button', { name: 'State machines' }).boundingBox();
+  expect(statusBox).not.toBeNull();
+  expect(statesBox).not.toBeNull();
+  expect(statusBox!.x + statusBox!.width).toBeLessThanOrEqual(statesBox!.x);
+  await page.screenshot({ path: testInfo.outputPath('services-1024-light-toolbar.png') });
+
   // Narrow viewport 560x800: zero horizontal overflow in header and toolbar
   await page.setViewportSize({ width: 560, height: 800 });
   await page.waitForTimeout(250);

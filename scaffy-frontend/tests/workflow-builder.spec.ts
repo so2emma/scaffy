@@ -186,6 +186,7 @@ test('create state machine and use in state.transition step', async ({ page }) =
 
   await page.getByRole('button', { name: 'Close panel' }).click();
 
+  await page.getByRole('tab', { name: 'Add Steps' }).click();
   await page.getByRole('button', { name: /State transition/ }).click();
 
   const inspector = page.getByRole('complementary', { name: 'Step settings' });

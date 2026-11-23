@@ -18,7 +18,7 @@ import { UserTemplatesPanel } from '../components/UserTemplatesPanel';
 import { WorkflowWorkspace } from '../components/workflow/WorkflowWorkspace';
 import { useWorkflowUi } from '../components/workflow/shared';
 import useWorkflowStore from '../store/useWorkflowStore';
-import { downloadProject } from '../workflow/codegen/download';
+import { downloadProject, erdEntitiesFromGraph } from '../workflow/codegen/download';
 import { AVAILABLE_FRAMEWORKS } from '../components/FrameworkSelectorModal';
 import { useToast } from '../hooks/useToast';
 import { autoSaveCurrentProjectToCloud } from '../utils/cloudSave';
@@ -76,15 +76,18 @@ function ScaffyAppContent() {
     useAuthStore.getState().checkAuth();
     // Workflows are saved in localStorage; load them after mount to avoid SSR hydration mismatches.
     const maybePromise = useWorkflowStore.persist.rehydrate();
-    const pruneIfEmpty = () => {
-      if (useDiagramStore.getState().nodes.length === 0) {
+    const syncAfterHydrate = () => {
+      const diag = useDiagramStore.getState();
+      if (diag.nodes.length === 0) {
         useWorkflowStore.getState().pruneOrphanedOnEmptyErd();
+      } else {
+        useWorkflowStore.getState().syncEntitiesToServices(erdEntitiesFromGraph(diag.nodes, diag.edges));
       }
     };
     if (maybePromise && typeof (maybePromise as Promise<void>).then === 'function') {
-      (maybePromise as Promise<void>).then(pruneIfEmpty);
+      (maybePromise as Promise<void>).then(syncAfterHydrate);
     } else {
-      pruneIfEmpty();
+      syncAfterHydrate();
     }
   }, []);
 

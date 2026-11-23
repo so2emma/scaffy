@@ -1,5 +1,6 @@
 import { useDiagramStore, type Attribute, type EntityNode } from '../store/useDiagramStore';
 import useWorkflowStore from '../store/useWorkflowStore';
+import { erdEntitiesFromGraph } from './codegen/download';
 import { renameEntityInWorkflow } from './schemaSync';
 import type { WorkflowTemplate } from './templates';
 
@@ -81,6 +82,7 @@ export function applyTemplate(
   if (changed) {
     diagram.takeSnapshot();
     useDiagramStore.setState({ nodes });
+    useWorkflowStore.getState().syncEntitiesToServices(erdEntitiesFromGraph(nodes, diagram.edges));
   }
 
   let built = tpl.build();

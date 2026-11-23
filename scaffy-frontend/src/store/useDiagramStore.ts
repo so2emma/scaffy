@@ -439,6 +439,11 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
     lastEditTimestamp = now;
   };
 
+  const syncServicesWithCurrentErd = () => {
+    const cur = get();
+    useWorkflowStore.getState().syncEntitiesToServices(erdEntitiesFromGraph(cur.nodes, cur.edges));
+  };
+
   return {
     projectName: 'MyProject',
     basePackage: 'com.example.project',
@@ -538,6 +543,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
           selectedNodeId: keepNode,
         };
       });
+      syncServicesWithCurrentErd();
     },
 
     redo: () => {
@@ -563,6 +569,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
           selectedNodeId: keepNode,
         };
       });
+      syncServicesWithCurrentErd();
     },
 
     autoLayout: (options) => {
@@ -681,6 +688,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
         get().autoLayout({ ignoreMeasured: true, skipSnapshot: true });
         set({ past: [], future: [] });
       }
+      syncServicesWithCurrentErd();
     },
 
     addEntity: (name = 'NewEntity', x, y) => {
@@ -721,6 +729,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
         },
       };
       set((prev) => ({ nodes: [...prev.nodes, newEntity] }));
+      syncServicesWithCurrentErd();
     },
 
     duplicateEntity: (nodeId) => {
@@ -760,6 +769,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
         inspectorTab: 'entity',
         focusRequest: { nodeId: id, nonce: Date.now() },
       }));
+      syncServicesWithCurrentErd();
     },
 
     updateEntityName: (nodeId, name) => {
@@ -803,6 +813,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
           node.id === nodeId ? { ...node, data: { ...node.data, softDelete } } : node,
         ),
       }));
+      syncServicesWithCurrentErd();
     },
 
     removeEntity: (nodeId) => {
@@ -828,6 +839,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
                 : state.inspectorTab,
         };
       });
+      syncServicesWithCurrentErd();
     },
 
     addAttribute: (nodeId) => {
@@ -922,6 +934,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
           };
         }),
       }));
+      syncServicesWithCurrentErd();
       return true;
     },
 
@@ -982,6 +995,9 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
             };
           }
         }
+      }
+      if ('primaryKey' in updated || 'type' in updated) {
+        syncServicesWithCurrentErd();
       }
     },
 
@@ -1047,7 +1063,8 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
       }));
     },
 
-    onNodesChange: (changes) =>
+    onNodesChange: (changes) => {
+      const hasRemovals = changes.some((c) => c.type === 'remove');
       set((state) => {
         const nextNodes = applyNodeChanges(
           changes as NodeChange<EntityNode>[],
@@ -1082,7 +1099,11 @@ export const useDiagramStore = create<DiagramState>((set, get) => {
         }
 
         return { nodes: nextNodes };
-      }),
+      });
+      if (hasRemovals) {
+        syncServicesWithCurrentErd();
+      }
+    },
 
     onEdgesChange: (changes) =>
       set((state) => ({

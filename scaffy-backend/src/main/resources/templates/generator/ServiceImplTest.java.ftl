@@ -19,7 +19,6 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -53,12 +52,12 @@ public class ${name}ServiceImplTest {
     public void testGetAll() {
         Pageable pageable = PageRequest.of(0, 10);
         ${name} entity = new ${name}();
-        Page<${name}> page = new PageImpl<>(List.of(entity));
+        org.springframework.data.domain.Page<${name}> page = new PageImpl<>(List.of(entity));
         
         when(${name?uncap_first}Repository.findAll(pageable)).thenReturn(page);
         when(${name?uncap_first}Mapper.toDto(any(${name}.class))).thenReturn(new ${name}ResponseDto());
 
-        Page<${name}ResponseDto> result = ${name?uncap_first}Service.getAll(pageable);
+        org.springframework.data.domain.Page<${name}ResponseDto> result = ${name?uncap_first}Service.getAll(pageable);
 
         assertNotNull(result);
         assertEquals(1, result.getTotalElements());

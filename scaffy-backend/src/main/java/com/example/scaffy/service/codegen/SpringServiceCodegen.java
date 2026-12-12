@@ -153,6 +153,12 @@ public final class SpringServiceCodegen {
                     diagram, pkg, svc, boundEntity, ops,
                     entityMetas, stateMachines, serviceById, opById, serviceClassById
             );
+            if (entityMetas.containsKey("Page")) {
+                compiled.interfaceCode = qualifyPagination(compiled.interfaceCode, pkg);
+                compiled.implCode = qualifyPagination(compiled.implCode, pkg);
+                compiled.controllerCode = qualifyPagination(compiled.controllerCode, pkg);
+                compiled.testCode = qualifyPagination(compiled.testCode, pkg);
+            }
             usedStateMachineIds.addAll(compiled.usedStateMachineIds);
 
             for (Map.Entry<String, String> dtoEntry : compiled.customDtos.entrySet()) {
@@ -2646,6 +2652,13 @@ public final class SpringServiceCodegen {
                 imports.add(pkg + ".entity." + tok);
             }
         }
+    }
+
+    // The CMS template has a Page entity as well as Spring Data's generic Page<T>.
+    private static String qualifyPagination(String source, String pkg) {
+        if (source == null || !source.contains("import " + pkg + ".entity.Page;")) return source;
+        return source.replace("import org.springframework.data.domain.Page;\n", "")
+                .replaceAll("(?<![\\w.])Page<", "org.springframework.data.domain.Page<");
     }
 
     private static String httpStatusExpr(int code) {

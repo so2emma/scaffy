@@ -52,7 +52,7 @@ export class ${name} {
   @JoinColumn({ name: '${rel.joinColumnName}' })
   ${rel.fieldName}: ${rel.targetEntity};
 
-  @Column(<#if rel.nullable>{ nullable: true }</#if><#if rel.isUnique> { unique: true }</#if>)
+  @Column({ nullable: ${rel.nullable?c}, unique: ${rel.isUnique?c} })
   ${rel.joinColumnName}: ${rel.joinColumnType};
 
 <#else>

@@ -42,7 +42,7 @@ public class AuthController {
         userRepository.save(user);
 
         setJwtCookie(response, jwtUtil.generateToken(user.getEmail()));
-        return ResponseEntity.ok(new AuthResponse(user.getId(), user.getEmail(), user.getUsername(), user.getRole()));
+        return ResponseEntity.ok(new AuthResponse(user.getId(), user.getEmail(), user.getDisplayUsername(), user.getRole()));
     }
 
     @PostMapping("/login")
@@ -53,13 +53,13 @@ public class AuthController {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "Invalid credentials"));
 
         setJwtCookie(response, jwtUtil.generateToken(user.getEmail()));
-        return ResponseEntity.ok(new AuthResponse(user.getId(), user.getEmail(), user.getUsername(), user.getRole()));
+        return ResponseEntity.ok(new AuthResponse(user.getId(), user.getEmail(), user.getDisplayUsername(), user.getRole()));
     }
 
     @GetMapping("/me")
     public ResponseEntity<?> me(Authentication auth) {
         User user = (User) auth.getPrincipal();
-        return ResponseEntity.ok(new AuthResponse(user.getId(), user.getEmail(), user.getUsername(), user.getRole()));
+        return ResponseEntity.ok(new AuthResponse(user.getId(), user.getEmail(), user.getDisplayUsername(), user.getRole()));
     }
 
     @PostMapping("/logout")

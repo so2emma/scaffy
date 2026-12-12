@@ -44,6 +44,10 @@ public class User implements UserDetails {
     @UpdateTimestamp
     private OffsetDateTime updatedAt;
 
+    public String getDisplayUsername() {
+        return username;
+    }
+
     // UserDetails implementation:
     @Override
     public Collection<? extends GrantedAuthority> getAuthorities() {

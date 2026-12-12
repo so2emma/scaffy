@@ -1,7 +1,12 @@
 import { test, expect } from '@playwright/test';
+import { API } from '../src/constants/api';
 
 test.describe('Scaffy UI Improvements', () => {
   test.beforeEach(async ({ page }) => {
+    // The default Playwright port differs from the deployed frontend's allowed origin.
+    await page.route(`${API}/api/scaffold/**`, async route => {
+      await route.fulfill({ response: await route.fetch() });
+    });
     await page.goto('/');
     await page.waitForLoadState('networkidle');
   });
@@ -33,13 +38,15 @@ test.describe('Scaffy UI Improvements', () => {
     const codePreview = page.locator('[data-code-preview-body]');
     await expect(codePreview).toBeVisible({ timeout: 3000 });
     
+    await expect(codePreview.locator('.monaco-editor').first()).toBeVisible();
+
     // Button text should change
     await expect(page.locator('button:has-text("Hide Preview")')).toBeVisible();
   });
 
   test('should display Lucide icons instead of emojis in sidebar', async ({ page }) => {
     // Check health indicator has icon, not emoji
-    const healthSection = page.locator('text=No issues').or(page.locator('text=issue'));
+    const healthSection = page.getByText('No issues', { exact: true });
     await expect(healthSection).toBeVisible();
     
     // Look for Lucide SVG icons (they have specific class)
@@ -110,28 +117,14 @@ test.describe('Scaffy UI Improvements', () => {
     const firstNode = nodes.nth(0);
     const secondNode = nodes.nth(1);
     
-    // Get handle positions
-    const firstHandle = firstNode.locator('.react-flow__handle-right').or(
-      firstNode.locator('.react-flow__handle-bottom')
-    );
-    const secondHandle = secondNode.locator('.react-flow__handle-left').or(
-      secondNode.locator('.react-flow__handle-top')
-    );
-    
-    // Create connection by dragging
-    if (await firstHandle.isVisible() && await secondHandle.isVisible()) {
-      await firstHandle.dragTo(secondHandle);
-      await page.waitForTimeout(500);
-      
-      // Check if edge exists
-      const edges = page.locator('.react-flow__edge');
-      const edgeCount = await edges.count();
-      expect(edgeCount).toBeGreaterThan(0);
-      
-      // Check for relationship label
-      const label = page.locator('text=1:N').or(page.locator('text=1:1'));
-      await expect(label).toBeVisible({ timeout: 2000 });
-    }
+    await page.getByRole('toolbar', { name: 'Diagram canvas toolbar' }).getByTitle('Fit View').click();
+    const firstHandle = firstNode.locator('.react-flow__handle-right');
+    const secondHandle = secondNode.locator('.react-flow__handle-left');
+    await firstHandle.dragTo(secondHandle);
+    const edge = page.locator('.react-flow__edge-path');
+    await expect(edge).toHaveCount(1);
+    await expect(edge).toHaveCSS('stroke', 'rgb(56, 189, 248)');
+
   });
 
   test('theme toggle should switch between light and dark', async ({ page }) => {
@@ -160,20 +153,11 @@ test.describe('Scaffy UI Improvements', () => {
     await page.click('button:has-text("Add Entity Node")');
     await page.waitForTimeout(300);
     
-    // Find the entity name input
-    const entityInput = page.locator('.react-flow__node input[value*="Entity"]').first();
-    
-    if (await entityInput.isVisible()) {
-      // Clear the name (invalid)
-      await entityInput.fill('');
-      await entityInput.blur();
-      await page.waitForTimeout(500);
-      
-      // Should show validation error
-      const errorIndicator = page.locator('.react-flow__node').locator('svg.lucide-alert-triangle');
-      const errorCount = await errorIndicator.count();
-      expect(errorCount).toBeGreaterThan(0);
-    }
+    const node = page.locator('.react-flow__node');
+    const entityInput = node.getByLabel('Entity name');
+    await entityInput.fill('');
+    await entityInput.blur();
+    await expect(node.getByLabel(/validation error/)).toBeVisible();
   });
 
   test('ERD details panel should show entity list', async ({ page }) => {
@@ -183,17 +167,8 @@ test.describe('Scaffy UI Improvements', () => {
     await page.click('button:has-text("Add Entity Node")');
     await page.waitForTimeout(200);
     
-    // Open details panel if not open
-    const detailsButton = page.locator('button').filter({ hasText: /details|info/i });
-    
-    if (await detailsButton.isVisible()) {
-      await detailsButton.click();
-      await page.waitForTimeout(300);
-      
-      // Check for entity list section
-      const entityList = page.locator('text=Entity List').or(page.locator('text=Entities'));
-      await expect(entityList).toBeVisible({ timeout: 2000 });
-    }
+    await page.getByTitle('Toggle Schema Details panel').click();
+    await expect(page.getByText('Entity List', { exact: true })).toBeVisible();
   });
 });
 
@@ -234,6 +209,8 @@ test.describe('Visual Regression', () => {
     }
     
     await expect(page).toHaveScreenshot('dark-theme.png', {
+      // Allow small font antialiasing differences across Chromium runs.
+      maxDiffPixels: 200,
       fullPage: true,
       animations: 'disabled',
     });

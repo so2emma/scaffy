@@ -4,8 +4,8 @@ import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 
 @SpringBootApplication
-public class ${projectName}Application {
+public class ${applicationClass} {
     public static void main(String[] args) {
-        SpringApplication.run(${projectName}Application.class, args);
+        SpringApplication.run(${applicationClass}.class, args);
     }
 }

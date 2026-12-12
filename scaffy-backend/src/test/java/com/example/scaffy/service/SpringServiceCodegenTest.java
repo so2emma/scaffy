@@ -480,6 +480,8 @@ class SpringServiceCodegenTest {
 
         // Execute real Maven compile + unit tests + @SpringBootTest integration test!
         ProcessBuilder pb = new ProcessBuilder("mvn", "-B", "-q", "clean", "test");
+        // The generated application uses H2, independently of Scaffy's PostgreSQL connection.
+        pb.environment().keySet().removeIf(key -> key.startsWith("SPRING_DATASOURCE_"));
         pb.directory(tempDir.toFile());
         pb.redirectErrorStream(true);
         Process proc = pb.start();

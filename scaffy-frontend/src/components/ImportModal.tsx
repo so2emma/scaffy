@@ -1,9 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import { usePanelTransition } from '../hooks/usePanelTransition';
+import { API } from '../constants/api';
+import React, { useState } from 'react';
 import { X, Upload, Database, FolderOpen, FileJson, RefreshCw, AlertTriangle } from 'lucide-react';
 import { useDiagramStore } from '../store/useDiagramStore';
 import { useToast } from '../hooks/useToast';
-
-const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
 
 interface ImportModalProps {
   isOpen: boolean;
@@ -22,28 +22,17 @@ export const ImportModal: React.FC<ImportModalProps> = ({ isOpen, onClose }) => 
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const [visible, setVisible] = useState(false);
-  const [animating, setAnimating] = useState(false);
-
-  useEffect(() => {
-    if (isOpen) {
-      setVisible(true);
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => setAnimating(true));
-      });
+  const { visible, animating } = usePanelTransition(isOpen, {
+    onOpen: () => {
       setErrorMsg(null);
-    } else {
-      setAnimating(false);
-      const timer = setTimeout(() => {
-        setVisible(false);
-        setDdlText('');
-        setJsonText('');
-        setProjectPath('');
-        setErrorMsg(null);
-      }, 200);
-      return () => clearTimeout(timer);
-    }
-  }, [isOpen]);
+    },
+    onClosed: () => {
+      setDdlText('');
+      setJsonText('');
+      setProjectPath('');
+      setErrorMsg(null);
+    },
+  });
 
   if (!visible) return null;
 
@@ -71,8 +60,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({ isOpen, onClose }) => 
       importDiagram(schema);
       showToast('SQL DDL imported successfully', 'success');
       onClose();
-    } catch (e: any) {
-      setErrorMsg(e.message || 'An error occurred during DDL parsing.');
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'An error occurred during DDL parsing.');
     } finally {
       setIsLoading(false);
     }
@@ -89,8 +78,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({ isOpen, onClose }) => 
       importDiagram(parsed);
       showToast('Diagram imported successfully', 'success');
       onClose();
-    } catch (e: any) {
-      setErrorMsg(e.message || 'Failed to parse diagram JSON.');
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'Failed to parse diagram JSON.');
     }
   };
 
@@ -118,8 +107,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({ isOpen, onClose }) => 
       importDiagram(schema);
       showToast('Spring Boot project imported successfully', 'success');
       onClose();
-    } catch (e: any) {
-      setErrorMsg(e.message || 'An error occurred during project scanning.');
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'An error occurred during project scanning.');
     } finally {
       setIsLoading(false);
     }

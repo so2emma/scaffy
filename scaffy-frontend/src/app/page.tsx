@@ -1,5 +1,6 @@
 'use client';
 
+import { API } from '../constants/api';
 import { useState, useEffect, useCallback } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useDiagramStore } from '../store/useDiagramStore';
@@ -132,7 +133,7 @@ function ScaffyAppContent() {
   const runValidation = useCallback(async (): Promise<boolean> => {
     try {
       const schema = getDiagramSchema();
-      const response = await fetch('http://localhost:8080/api/scaffold/validate', {
+      const response = await fetch(`${API}/api/scaffold/validate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(schema),
@@ -171,7 +172,7 @@ function ScaffyAppContent() {
       showToast('Scaffold generated and downloaded successfully!' + svcNote, 'success');
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      showToast(msg.includes('fetch') ? 'Server connection error. Ensure the backend is running on port 8080.' : 'Code generation failed: ' + msg, 'error');
+      showToast(msg.includes('fetch') ? 'Server connection error. Check the configured backend URL.' : 'Code generation failed: ' + msg, 'error');
       console.error(e);
     } finally {
       setIsGenerating(false);

@@ -39,13 +39,13 @@ services:
   frontend:
     build:
       context: ./scaffy-frontend
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080}
       dockerfile: Dockerfile
     container_name: scaffy_frontend
     restart: unless-stopped
     ports:
       - "3000:3000"
-    environment:
-      NEXT_PUBLIC_API_URL: http://localhost:8080
     depends_on:
       - backend
 

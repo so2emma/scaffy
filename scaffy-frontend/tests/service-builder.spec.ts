@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 
-const BACKEND_URL = 'http://localhost:8080';
+import { API as BACKEND_URL } from '../src/constants/api';
 
 /** Mock backend endpoints while capturing the exact DiagramDto.services payload sent by the frontend. */
 async function mockBackend(page: Page, capturedPreviewPayloads: Record<string, unknown>[] = []) {

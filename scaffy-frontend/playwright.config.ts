@@ -25,7 +25,7 @@ export default defineConfig({
   ],
 
   webServer: {
-    command: `npx next dev -p ${PORT}`,
+    command: `npm run dev -- -p ${PORT}`,
     url: `http://localhost:${PORT}`,
     reuseExistingServer: !process.env.CI,
     timeout: 120000,

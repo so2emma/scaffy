@@ -14,6 +14,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
+  entityErrorTarget,
   useDiagramStore,
   Attribute,
   RelationshipConfig,
@@ -84,7 +85,7 @@ export const EntityInspectorPanel: React.FC = () => {
   }
 
   const { name, tableName, attributes } = node.data;
-  const entityErrors = validationErrors.filter((e) => e.target === name);
+  const entityErrors = validationErrors.filter((e) => entityErrorTarget(e) === name.trim());
   const connectedEdges = edges.filter((e) => e.source === node.id || e.target === node.id);
   const entityService = name
     ? services.find((svc) => svc.kind === 'entity' && svc.entityName === name)

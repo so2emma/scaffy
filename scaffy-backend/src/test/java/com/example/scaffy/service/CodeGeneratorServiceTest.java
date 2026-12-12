@@ -2,6 +2,8 @@ package com.example.scaffy.service;
 
 import com.example.scaffy.model.*;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.*;
@@ -19,6 +21,21 @@ public class CodeGeneratorServiceTest {
     private final CodeGeneratorService codeGeneratorService = new CodeGeneratorService(
             List.of(new com.example.scaffy.service.impl.SpringBootCodeGenerator())
     );
+
+    @ParameterizedTest
+    @ValueSource(strings = {"hotel-booking", "cms"})
+    void builtInTemplateCompiles(String templateId, @TempDir Path tempDir) throws Exception {
+        var templates = new TemplateService(new com.fasterxml.jackson.databind.ObjectMapper());
+        DiagramDto diagram = templates.getTemplateDiagram(templateId);
+        assertNotNull(diagram);
+        diagram.setTargetFramework("SPRING_BOOT");
+        unzip(codeGeneratorService.generateZip(diagram), tempDir);
+        Process build = new ProcessBuilder("mvn", "-q", "compile")
+                .directory(tempDir.resolve(diagram.getProjectName()).toFile())
+                .inheritIO().start();
+        assertTrue(build.waitFor(90, TimeUnit.SECONDS));
+        assertEquals(0, build.exitValue());
+    }
 
     @Test
     public void testGeneratedProjectCompiles(@TempDir Path tempDir) throws Exception {
@@ -44,6 +61,10 @@ public class CodeGeneratorServiceTest {
 
         entities.add(author);
         entities.add(book);
+        // An untouched canvas entity has only its generated ID, so the request DTO is empty.
+        entities.add(new EntityDto("NewEntity", "new_entities", List.of(
+                new AttributeDto("id", "Long", null, true, false, true, null)
+        )));
         diagram.setEntities(entities);
 
         // Relationship: MANY_TO_ONE from Book to Author

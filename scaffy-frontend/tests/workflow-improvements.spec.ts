@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 
-const BACKEND_URL = 'http://localhost:8080';
+import { API as BACKEND_URL } from '../src/constants/api';
 
 async function proxyBackend(page: Page) {
   await page.route(`${BACKEND_URL}/api/**`, async (route) => {

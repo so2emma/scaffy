@@ -1,3 +1,4 @@
+import { API } from '../../constants/api';
 import type { Edge } from '@xyflow/react';
 import type { EntityNode, RelationshipConfig } from '../../store/useDiagramStore';
 import { useDiagramStore } from '../../store/useDiagramStore';
@@ -12,7 +13,6 @@ import {
 import { buildDiagramPayloadWithServices } from './serviceSpec';
 import { downloadBlob, mergeIntoProjectZip, projectFolder } from './package';
 
-export const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
 
 /**
  * Converts ERD React Flow nodes and relationship edges into full workflow-ready ErdEntity context,
@@ -149,7 +149,7 @@ export async function downloadProject(
   const schema = diagram.getDiagramSchema();
   const payload = buildDiagramPayloadWithServices(schema, services, workflows, shared);
 
-  const res = await fetch(`${API_BASE}/api/scaffold/generate`, {
+  const res = await fetch(`${API}/api/scaffold/generate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',

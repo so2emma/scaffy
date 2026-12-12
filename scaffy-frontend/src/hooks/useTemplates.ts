@@ -1,3 +1,4 @@
+import { API } from '../constants/api';
 import { useQuery } from "@tanstack/react-query";
 
 export interface TemplateDescriptor {
@@ -13,12 +14,12 @@ export interface DiagramDto {
   projectName: string;
   basePackage: string;
   framework: string;
-  entities: any[];
-  relationships: any[];
+  entities: unknown[];
+  relationships: unknown[];
 }
 
 async function fetchTemplates(): Promise<TemplateDescriptor[]> {
-  const response = await fetch("http://localhost:8080/api/scaffold/templates");
+  const response = await fetch(`${API}/api/scaffold/templates`);
   if (!response.ok) {
     throw new Error(`Failed to fetch templates: ${response.statusText}`);
   }
@@ -26,7 +27,7 @@ async function fetchTemplates(): Promise<TemplateDescriptor[]> {
 }
 
 async function fetchTemplateDiagram(templateId: string): Promise<DiagramDto> {
-  const response = await fetch(`http://localhost:8080/api/scaffold/templates/${templateId}`);
+  const response = await fetch(`${API}/api/scaffold/templates/${templateId}`);
   if (!response.ok) {
     throw new Error(`Failed to fetch template diagram: ${response.statusText}`);
   }

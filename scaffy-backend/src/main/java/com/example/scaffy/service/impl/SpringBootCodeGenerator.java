@@ -38,6 +38,8 @@ public class SpringBootCodeGenerator implements CodeGenerator {
         this.freemarkerConfig = new Configuration(Configuration.VERSION_2_3_32);
         this.freemarkerConfig.setClassForTemplateLoading(this.getClass(), "/templates/generator");
         this.freemarkerConfig.setDefaultEncoding("UTF-8");
+        // Source literals must never contain locale-specific thousands separators.
+        this.freemarkerConfig.setNumberFormat("computer");
         this.freemarkerConfig.setTemplateExceptionHandler(TemplateExceptionHandler.RETHROW_HANDLER);
         this.freemarkerConfig.setLogTemplateExceptions(false);
         this.freemarkerConfig.setWrapUncheckedExceptions(true);
@@ -180,7 +182,15 @@ public class SpringBootCodeGenerator implements CodeGenerator {
             files.put("src/main/resources/db/migration/V1__init.sql", renderTemplateToString("V1__init.sql.ftl", rootModel));
         }
 
-        files.put(packagePath + diagram.getProjectName() + "Application.java", renderTemplateToString("Application.java.ftl", rootModel));
+        // Project slugs can contain separators and leading digits that Java class names cannot.
+        StringBuilder className = new StringBuilder();
+        for (String part : diagram.getProjectName().split("[^a-zA-Z0-9]+")) {
+            if (!part.isEmpty()) className.append(Character.toUpperCase(part.charAt(0))).append(part.substring(1));
+        }
+        if (className.isEmpty() || Character.isDigit(className.charAt(0))) className.insert(0, "Project");
+        String applicationClass = className + "Application";
+        rootModel.put("applicationClass", applicationClass);
+        files.put(packagePath + applicationClass + ".java", renderTemplateToString("Application.java.ftl", rootModel));
         files.put(packagePath + "exception/ResourceNotFoundException.java", renderTemplateToString("ResourceNotFoundException.java.ftl", rootModel));
         files.put(packagePath + "exception/GlobalExceptionHandler.java", renderTemplateToString("GlobalExceptionHandler.java.ftl", rootModel));
 
@@ -598,6 +608,7 @@ public class SpringBootCodeGenerator implements CodeGenerator {
             }
         }
 
+        model.put("diagramEntities", diagram.getEntities());
         model.put("relations", relationsList);
         model.put("relationRepositories", relationRepositoriesList);
         model.put("relationshipFields", relationshipFields);

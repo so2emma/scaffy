@@ -9,7 +9,6 @@ import ${basePackage}.service.${name}Service;
 import ${basePackage}.exception.ResourceNotFoundException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import lombok.RequiredArgsConstructor;
 
@@ -37,7 +36,7 @@ public class ${name}ServiceImpl implements ${name}Service {
 
     @Override
     @Transactional(readOnly = true)
-    public Page<${name}ResponseDto> getAll(Pageable pageable) {
+    public org.springframework.data.domain.Page<${name}ResponseDto> getAll(Pageable pageable) {
         return ${name?uncap_first}Repository.findAll(pageable)
                 .map(${name?uncap_first}Mapper::toDto);
     }

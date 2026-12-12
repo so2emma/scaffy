@@ -1,4 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import { usePanelTransition } from '../hooks/usePanelTransition';
+import { API } from '../constants/api';
+import React, { useState } from 'react';
 import { X, Database, Loader2, LogIn, UserPlus } from 'lucide-react';
 import { useAuthStore } from '../store/useAuthStore';
 import { useToast } from '../hooks/useToast';
@@ -9,8 +11,6 @@ interface AuthModalProps {
   defaultTab?: 'login' | 'register';
 }
 
-const API = 'http://localhost:8080';
-
 export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, defaultTab = 'login' }) => {
   const [activeTab, setActiveTab] = useState<'login' | 'register'>(defaultTab);
   const [email, setEmail] = useState('');
@@ -19,36 +19,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, defaultTa
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [apiError, setApiError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [visible, setVisible] = useState(false);
-  const [animating, setAnimating] = useState(false);
 
   const { showToast } = useToast();
 
-  useEffect(() => {
-    setActiveTab(defaultTab);
-  }, [defaultTab]);
-
-  useEffect(() => {
-    if (isOpen) {
-      setVisible(true);
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => setAnimating(true));
-      });
+  const { visible, animating } = usePanelTransition(isOpen, {
+    onOpen: () => {
+      setActiveTab(defaultTab);
       setApiError(null);
       setFieldErrors({});
-    } else {
-      setAnimating(false);
-      const timer = setTimeout(() => {
-        setVisible(false);
-        setEmail('');
-        setUsername('');
-        setPassword('');
-        setFieldErrors({});
-        setApiError(null);
-      }, 200);
-      return () => clearTimeout(timer);
-    }
-  }, [isOpen]);
+    },
+    onClosed: () => {
+      setEmail('');
+      setUsername('');
+      setPassword('');
+      setFieldErrors({});
+      setApiError(null);
+    },
+  });
 
   const validate = (): boolean => {
     const errors: Record<string, string> = {};

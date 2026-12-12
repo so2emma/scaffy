@@ -1,3 +1,4 @@
+import { API } from '../constants/api';
 import { create } from 'zustand';
 import { autoSaveCurrentProjectToCloud } from '../utils/cloudSave';
 
@@ -28,7 +29,6 @@ interface AuthState {
   logout: () => Promise<void>;
 }
 
-const API = 'http://localhost:8080';
 
 export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,

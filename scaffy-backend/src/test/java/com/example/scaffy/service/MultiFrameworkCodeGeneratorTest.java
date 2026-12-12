@@ -64,6 +64,29 @@ public class MultiFrameworkCodeGeneratorTest {
     }
 
     @Test
+    void templateSlugsGenerateValidApplicationClasses() throws Exception {
+        DiagramDto diagram = createSampleDiagram();
+        diagram.setTargetFramework("SPRING_BOOT");
+        diagram.setProjectName("my-hotel-booking");
+        var files = new SpringBootCodeGenerator().buildProjectFiles(diagram);
+        String main = files.get("src/main/java/com/example/test/MyHotelBookingApplication.java");
+        assertNotNull(main);
+        assertTrue(main.contains("public class MyHotelBookingApplication"));
+        assertTrue(main.contains("SpringApplication.run(MyHotelBookingApplication.class"));
+    }
+
+    @Test
+    void nullableOneToOneColumnUsesOneOptionsObject() throws Exception {
+        DiagramDto diagram = createSampleDiagram();
+        diagram.setTargetFramework("NESTJS");
+        diagram.setRelationships(List.of(new RelationshipDto(
+                "User", "Post", "ONE_TO_ONE", "post", "user", true, true, List.of(), null)));
+        var preview = new NestJsCodeGenerator().generateFullPreview(diagram);
+        assertTrue(preview.values().stream().anyMatch(source ->
+                source.contains("@Column({ nullable: true, unique: true })")));
+    }
+
+    @Test
     public void testAllGeneratorsPreviewAndZip() throws Exception {
         DiagramDto diagram = createSampleDiagram();
 

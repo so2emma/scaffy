@@ -1,3 +1,4 @@
+import { usePanelTransition } from '../hooks/usePanelTransition';
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { X, Search } from 'lucide-react';
 
@@ -38,26 +39,16 @@ export const FrameworkSelectorModal: React.FC<FrameworkSelectorModalProps> = ({
   onSelect,
 }) => {
   const [search, setSearch] = useState('');
-  const [animating, setAnimating] = useState(false);
-  const [visible, setVisible] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    if (isOpen) {
-      setVisible(true);
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => setAnimating(true));
-      });
-      setTimeout(() => searchRef.current?.focus(), 100);
-    } else {
-      setAnimating(false);
-      const timer = setTimeout(() => {
-        setVisible(false);
-        setSearch('');
-      }, 200);
-      return () => clearTimeout(timer);
-    }
-  }, [isOpen]);
+  const { visible, animating } = usePanelTransition(isOpen, {
+    onOpen: () => {
+      searchRef.current?.focus();
+    },
+    onClosed: () => {
+      setSearch('');
+    },
+  });
 
   const filtered = useMemo(() => {
     if (!search.trim()) return frameworks;

@@ -1,6 +1,6 @@
 import { test, expect, Page } from '@playwright/test';
 
-const BACKEND_URL = 'http://localhost:8080';
+import { API as BACKEND_URL } from '../src/constants/api';
 
 /**
  * Proxies frontend -> localhost:8080 calls through Playwright's Node HTTP client

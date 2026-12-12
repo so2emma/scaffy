@@ -1,3 +1,4 @@
+import { API } from '../constants/api';
 import { useAuthStore } from '../store/useAuthStore';
 import { useDiagramStore } from '../store/useDiagramStore';
 import { serializeWorkflowsForCloud } from './workflowCloudSync';
@@ -13,7 +14,7 @@ export async function autoSaveCurrentProjectToCloud(): Promise<string | null> {
   if (!currentProjectId) {
     // Create new project automatically for the authenticated user
     try {
-      const res = await fetch('http://localhost:8080/api/projects', {
+      const res = await fetch(`${API}/api/projects`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
@@ -39,7 +40,7 @@ export async function autoSaveCurrentProjectToCloud(): Promise<string | null> {
   } else {
     // Sync latest changes to existing project
     try {
-      const res = await fetch(`http://localhost:8080/api/projects/${currentProjectId}`, {
+      const res = await fetch(`${API}/api/projects/${currentProjectId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',

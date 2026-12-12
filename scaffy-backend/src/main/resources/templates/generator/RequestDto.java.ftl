@@ -15,7 +15,9 @@ import ${basePackage}.entity.*;
 @Data
 @Builder
 @NoArgsConstructor
+<#if relations?has_content || attributes?filter(attr -> !attr.primaryKey)?has_content>
 @AllArgsConstructor
+</#if>
 public class ${name}RequestDto {
 
     <#list attributes as attr>

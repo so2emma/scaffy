@@ -490,7 +490,7 @@ export const ProjectsPanel: React.FC<ProjectsPanelProps> = ({ isOpen, onClose })
               onClick={() => setActiveTab(tab)}
               className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 text-sm font-semibold capitalize shadow-sm transition-all duration-200 ${
                 activeTab === tab
-                  ? 'bg-accent text-white'
+                  ? 'bg-accent text-primary-fg'
                   : 'text-muted hover:bg-surface-3 hover:text-content'
               }`}
             >

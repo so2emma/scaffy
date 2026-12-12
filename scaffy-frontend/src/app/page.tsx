@@ -22,7 +22,7 @@ import { downloadProject, erdEntitiesFromGraph } from '../workflow/codegen/downl
 import { AVAILABLE_FRAMEWORKS } from '../components/FrameworkSelectorModal';
 import { useToast } from '../hooks/useToast';
 import { autoSaveCurrentProjectToCloud } from '../utils/cloudSave';
-import { Database, Layers, Sun, Moon, LogIn, Loader2 } from 'lucide-react';
+import { PanelLeft, Folder, Database, Layers, Sun, Moon, LogIn, Loader2 } from 'lucide-react';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -127,8 +127,7 @@ function ScaffyAppContent() {
   const selectedNode = nodes.find((n) => n.id === selectedNodeId || n.selected);
   const selectedEntityName = selectedNode ? selectedNode.data.name : null;
 
-  const framework = AVAILABLE_FRAMEWORKS.find((fw) => fw.id === targetFramework);
-  const frameworkColor = framework?.color ?? '#16a34a';
+  const [panelOpen, setPanelOpen] = useState(false);
 
   const runValidation = useCallback(async (): Promise<boolean> => {
     try {
@@ -198,26 +197,22 @@ function ScaffyAppContent() {
       {/* Header */}
       <header
         data-testid="app-header"
-        className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-3 sm:gap-4 sm:px-5"
+        className="flex h-16 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-3 sm:gap-4 sm:px-5"
       >
         <div className="flex min-w-0 shrink items-center gap-1.5 sm:gap-2.5">
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary sm:h-9 sm:w-9">
-            <Database size={18} aria-hidden="true" />
-          </span>
-          <span className="truncate font-display text-base font-bold tracking-tight sm:text-lg">Scaffy</span>
-          <span className="hidden rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[0.65rem] text-muted lg:inline">
-            v1.0
-          </span>
-          <span
-            className="ml-0.5 hidden shrink-0 items-center rounded-md border px-2 py-0.5 text-xs font-medium lg:inline-flex"
-            style={{
-              borderColor: `color-mix(in srgb, ${frameworkColor} 30%, transparent)`,
-              background: `color-mix(in srgb, ${frameworkColor} 10%, transparent)`,
-              color: frameworkColor,
-            }}
-          >
-            {frameworkLabel(targetFramework)}
-          </span>
+          {activeTab === 'erd' && (
+            <button className="btn btn-ghost !p-1 md:hidden" aria-label="Project settings"
+              aria-expanded={panelOpen} onClick={() => setPanelOpen(!panelOpen)}>
+              <PanelLeft size={18} />
+            </button>
+          )}
+          <Layers size={29} strokeWidth={2.4} className="hidden text-primary sm:block" aria-hidden />
+          <span className="hidden text-xl font-bold tracking-tight sm:inline">Scaffy</span>
+          <div className="ml-3 hidden min-w-0 items-center gap-2 border-l border-border-strong pl-5 text-sm text-muted lg:flex">
+            <Folder size={16} className="shrink-0" aria-hidden />
+            <span className="max-w-36 truncate">{projectName || 'Untitled project'}</span>
+            <span className="hidden rounded border border-border px-2 py-1 text-xs xl:inline">{frameworkLabel(targetFramework)}</span>
+          </div>
         </div>
 
         <nav className="flex shrink-0 items-center gap-0.5 rounded-lg border border-border bg-surface-2 p-1 sm:gap-1" aria-label="Designer">
@@ -231,7 +226,7 @@ function ScaffyAppContent() {
               onClick={() => setActiveTab(id)}
               aria-current={activeTab === id ? 'page' : undefined}
               className={`flex items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors sm:gap-2 sm:px-3 sm:py-1.5 sm:text-sm ${
-                activeTab === id ? 'bg-surface text-accent shadow-sm' : 'text-muted hover:text-content'
+                activeTab === id ? 'bg-accent/10 text-accent' : 'text-muted hover:text-content'
               }`}
             >
               <Icon size={14} className="shrink-0" aria-hidden="true" />
@@ -266,7 +261,7 @@ function ScaffyAppContent() {
             <button
               type="button"
               onClick={() => setIsAuthModalOpen(true)}
-              className="btn btn-primary whitespace-nowrap !px-2.5 !py-1.5 !text-xs font-semibold sm:!px-3.5"
+              className="btn btn-secondary whitespace-nowrap !px-2.5 !py-1.5 !text-xs font-semibold sm:!px-3.5"
             >
               <LogIn size={14} aria-hidden="true" />
               <span>Sign In</span>
@@ -279,12 +274,15 @@ function ScaffyAppContent() {
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {activeTab === 'erd' ? (
           <ReactFlowProvider>
+            {panelOpen && <button aria-label="Close project settings" className="absolute inset-0 z-30 bg-black/40 md:hidden" onClick={() => setPanelOpen(false)} />}
+            <div className={panelOpen ? 'absolute inset-y-0 left-0 z-40 md:static md:z-auto' : 'hidden md:contents'}>
             <Sidebar
               onGenerate={handleGenerate}
               isGenerating={isGenerating}
               onOpenTemplates={() => setIsTemplateGalleryOpen(true)}
               onOpenProjects={() => setIsProjectsPanelOpen(true)}
             />
+            </div>
             <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
               <div className="flex min-h-0 flex-1 overflow-hidden">
                 <div className="min-w-0 flex-1 overflow-hidden">

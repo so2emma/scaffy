@@ -35,7 +35,7 @@ export const InspectorDrawer: React.FC = () => {
     <aside
       aria-label="Schema inspector"
       data-testid="inspector-drawer"
-      className="flex h-full w-80 shrink-0 flex-col border-l border-border bg-surface xl:w-[344px]"
+      className="max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-30 flex h-full w-80 max-w-full shrink-0 flex-col border-l border-border bg-surface xl:w-[344px]"
     >
       {/* Tab Header */}
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-2.5">

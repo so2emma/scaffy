@@ -296,7 +296,7 @@ export const UserTemplatesPanel: React.FC<UserTemplatesPanelProps> = ({ isOpen, 
             onClick={() => setActiveTab('mine')}
             className={`flex-1 rounded-lg py-2 text-sm font-semibold shadow-sm transition-all duration-200 ${
               activeTab === 'mine'
-                ? 'bg-accent text-white scale-105'
+                ? 'bg-accent text-primary-fg scale-105'
                 : 'text-muted hover:bg-surface-3 hover:text-content'
             }`}
           >
@@ -307,7 +307,7 @@ export const UserTemplatesPanel: React.FC<UserTemplatesPanelProps> = ({ isOpen, 
             onClick={() => setActiveTab('community')}
             className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 text-sm font-semibold shadow-sm transition-all duration-200 ${
               activeTab === 'community'
-                ? 'bg-accent text-white'
+                ? 'bg-accent text-primary-fg'
                 : 'text-muted hover:bg-surface-3 hover:text-content'
             }`}
           >

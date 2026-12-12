@@ -6,7 +6,7 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* ------------------------------------------------------------------ */
-/* Design tokens - VSCode-inspired Developer-First Theme              */
+/* Design tokens - Scaffy workspace: Graphite workspace              */
 /* Semantic CSS variables flip per theme; exposed to Tailwind via      */
 /* `@theme inline` so utilities like bg-surface / text-content work.   */
 /* ------------------------------------------------------------------ */
@@ -54,30 +54,31 @@
   --f-display: 'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --f-mono: 'JetBrains Mono', 'Fira Code', 'Consolas', ui-monospace, monospace;
 
-  /* Light theme - Clean Professional */
-  --c-canvas: #f5f5f5;
+  /* Graphite light */
+  --c-canvas: #f6f6f7;
   --c-surface: #ffffff;
-  --c-surface-2: #fafafa;
-  --c-surface-3: #f0f0f0;
-  --c-surface-hover: #f8f8f8;
-  --c-border: #e0e0e0;
-  --c-border-strong: #d0d0d0;
-  --c-border-focus: #007acc;
-  --c-content: #1e1e1e;
-  --c-muted: #616161;
-  --c-subtle: #9e9e9e;
-  --c-primary: #16a34a;
-  --c-primary-hover: #15803d;
+  --c-surface-2: #f7f7f8;
+  --c-surface-3: #ebebee;
+  --c-surface-hover: #f0f0f2;
+  --c-border: #e0e0e4;
+  --c-border-strong: #c4c4cb;
+  --c-border-focus: #19191c;
+  --c-content: #161619;
+  --c-muted: #515159;
+  --c-subtle: #686871;
+  --c-primary: #19191c;
+  --c-primary-hover: #35353b;
   --c-primary-fg: #ffffff;
-  --c-accent: #007acc;
-  --c-accent-hover: #005a9e;
+  --c-accent: #19191c;
+  --c-accent-hover: #35353b;
   --c-danger: #d32f2f;
   --c-danger-hover: #c62828;
-  --c-warning: #f57c00;
+  --c-warning: #925500;
   --c-success: #2e7d32;
-  --c-info: #0288d1;
+  --c-info: #08689d;
 
-  --dot-grid: rgba(0, 0, 0, 0.08);
+  --key: #935b08;
+  --dot-grid: #27272b35;
   
   --s-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
   --s-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
@@ -87,30 +88,31 @@
 
 .dark {
   color-scheme: dark;
-  /* Dark theme - VSCode-inspired */
-  --c-canvas: #1e1e1e;
-  --c-surface: #252526;
-  --c-surface-2: #2d2d30;
-  --c-surface-3: #3e3e42;
-  --c-surface-hover: #2a2d2e;
-  --c-border: #3e3e42;
-  --c-border-strong: #454545;
-  --c-border-focus: #007acc;
-  --c-content: #cccccc;
-  --c-muted: #9e9e9e;
-  --c-subtle: #6e6e6e;
-  --c-primary: #4ec9b0;
-  --c-primary-hover: #5dd9c0;
-  --c-primary-fg: #1e1e1e;
-  --c-accent: #007acc;
-  --c-accent-hover: #1c8dd6;
+  /* Graphite */
+  --c-canvas: #080809;
+  --c-surface: #101011;
+  --c-surface-2: #19191b;
+  --c-surface-3: #262629;
+  --c-surface-hover: #202023;
+  --c-border: #27272b;
+  --c-border-strong: #404045;
+  --c-border-focus: var(--c-primary);
+  --c-content: #f6f6f7;
+  --c-muted: #b4b4bc;
+  --c-subtle: #96969f;
+  --c-primary: #f1f1f3;
+  --c-primary-hover: #ffffff;
+  --c-primary-fg: #131315;
+  --c-accent: var(--c-primary);
+  --c-accent-hover: var(--c-primary-hover);
   --c-danger: #f48771;
   --c-danger-hover: #f5a28a;
   --c-warning: #ce9178;
   --c-success: #89d185;
   --c-info: #4fc1ff;
 
-  --dot-grid: rgba(255, 255, 255, 0.06);
+  --key: #e9bc73;
+  --dot-grid: #ffffff25;
   
   --s-sm: 0 1px 2px 0 rgb(0 0 0 / 0.3);
   --s-md: 0 4px 6px -1px rgb(0 0 0 / 0.4), 0 2px 4px -2px rgb(0 0 0 / 0.3);
@@ -156,7 +158,7 @@ body {
   }
 
   .field-label {
-    @apply text-[0.688rem] font-medium uppercase tracking-wider text-muted;
+    @apply text-xs font-medium text-muted;
   }
 
   .section-label {
@@ -199,13 +201,17 @@ body {
     @apply px-5 py-2.5 text-base;
   }
 
+  :is(.btn, .input, nav[aria-label="Designer"], nav[aria-label="Designer"] button) {
+    border-radius: 6px;
+  }
+
   .btn-primary {
     @apply bg-primary text-primary-fg hover:bg-primary-hover
            focus-visible:ring-primary shadow-sm;
   }
 
   .btn-accent {
-    @apply bg-accent text-white hover:bg-accent-hover
+    @apply bg-accent text-primary-fg hover:bg-accent-hover
            focus-visible:ring-accent shadow-sm;
   }
 
@@ -384,6 +390,23 @@ details.service-group:not([open])::details-content {
   display: none !important;
 }
 
+.react-flow.wf-canvas {
+  background: var(--c-canvas);
+}
+
+.diagram-card {
+  border-radius: 10px;
+  box-shadow: 0 2px 4px #00000008, 0 6px 16px #0000000a;
+}
+
+.dark .diagram-card {
+  box-shadow: 0 4px 12px #00000038;
+}
+
+.diagram-card[data-selected="true"] {
+  outline: 3px solid color-mix(in srgb, var(--c-accent) 14%, transparent);
+}
+
 .react-flow__handle {
   width: 9px !important;
   height: 9px !important;
@@ -395,7 +418,7 @@ details.service-group:not([open])::details-content {
 
 @media (hover: hover) {
   .react-flow__handle:hover {
-    transform: scale(1.35);
+    scale: 1.35;
     background: var(--c-accent) !important;
     opacity: 1;
   }
@@ -642,7 +665,7 @@ textarea {
   background: var(--c-accent) !important;
 }
 .wf-canvas .react-flow__handle:hover {
-  transform: scale(1.3);
+  scale: 1.3;
   border-color: var(--c-accent) !important;
   box-shadow: none;
 }

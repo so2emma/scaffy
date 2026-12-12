@@ -49,7 +49,7 @@ export const ErdLegendPopover: React.FC = () => {
   }, [supportsNativePopover]);
 
   const strokeColor = theme === 'dark' ? '#cccccc' : '#333333';
-  const canvasFill = theme === 'dark' ? '#252526' : '#ffffff';
+  const canvasFill = 'var(--c-surface)';
 
   const cardinalityRows: Array<{ type: RelationshipType; label: string }> = [
     { type: 'ONE_TO_ONE', label: 'One to One' },

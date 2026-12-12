@@ -317,14 +317,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       aria-label="Project configuration"
       className="flex h-full w-64 shrink-0 flex-col overflow-hidden border-r border-border bg-surface lg:w-72"
     >
-      <div className="scroll-thin flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3.5">
+      <div className="scroll-thin flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
         {/* Primary Quick Actions — always immediately visible above the fold */}
         <section className="flex flex-col gap-2" aria-label="Quick actions">
           <button
             type="button"
-            className={`btn w-full justify-center font-semibold ${
-              nodes.length === 0 ? 'btn-accent shadow-sm' : 'btn-secondary'
-            }`}
+            className="btn btn-secondary w-full justify-center font-semibold"
             onClick={() => addEntity()}
           >
             <Plus size={15} aria-hidden="true" />
@@ -375,9 +373,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       : `${errorCount} issues`}
                 </span>
               </span>
-              <span className="font-mono text-[0.68rem] text-muted">{healthPct}%</span>
+              {nodes.length > 0 && <span className="font-mono text-[0.68rem] text-muted">{healthPct}%</span>}
             </div>
-            <div className="h-1 w-full overflow-hidden rounded-full bg-surface-2">
+            <div hidden={!nodes.length} className="h-1 w-full overflow-hidden rounded-full bg-surface-2">
               <div
                 className="h-full rounded-full transition-all duration-300 ease-out"
                 style={{
@@ -411,7 +409,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex flex-col gap-1">
             {nodes.length === 0 ? (
               <div className="rounded-lg border border-dashed border-border bg-surface-2 p-3 text-center text-xs text-muted">
-                No entities yet. Add one above or pick a template.
+                No entities yet
               </div>
             ) : filteredNodes.length === 0 ? (
               <div className="rounded-lg border border-dashed border-border bg-surface-2 p-3 text-center text-xs text-muted">
@@ -525,11 +523,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onClick={() => setIsFrameworkModalOpen(true)}
                 aria-label="Change Framework"
                 title="Change target framework"
-                className="group flex w-full items-center gap-2.5 rounded-lg border p-2 text-left transition-colors hover:brightness-105 focus-visible:outline-2 focus-visible:outline-accent"
-                style={{
-                  borderColor: currentFramework.color,
-                  background: `color-mix(in srgb, ${currentFramework.color} 6%, var(--c-surface))`,
-                }}
+                className="group flex w-full items-center gap-2.5 rounded-lg border border-border-strong bg-surface-2 p-2 text-left transition-colors hover:bg-surface-3 focus-visible:outline-2 focus-visible:outline-accent"
               >
                 <div className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate text-xs font-semibold text-content">
@@ -537,13 +531,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </span>
                   <span className="truncate text-[0.68rem] text-muted">{currentFramework.description}</span>
                 </div>
-                <span
-                  className="shrink-0 rounded px-1.5 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wide"
-                  style={{
-                    color: currentFramework.color,
-                    background: `color-mix(in srgb, ${currentFramework.color} 15%, transparent)`,
-                  }}
-                >
+                <span className="shrink-0 rounded bg-surface-3 px-1.5 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wide text-muted">
                   {currentFramework.language}
                 </span>
                 <ChevronRight

@@ -3,7 +3,7 @@ import { Handle, Position, NodeProps } from '@xyflow/react';
 import {
   AlertTriangle,
   Copy,
-  GripVertical,
+  Database,
   KeyRound,
   Plus,
   Settings,
@@ -90,21 +90,21 @@ export const EntityNode: React.FC<NodeProps> = ({ id, selected }) => {
   };
 
   const flagBtn = (active: boolean, kind: 'pk' | 'flag') =>
-    `nodrag nopan rounded px-1.5 py-0.5 text-[10px] font-semibold leading-tight transition-colors disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-accent ${
+    `nodrag nopan rounded px-1 py-0.5 text-[10px] font-semibold leading-tight transition-colors disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-accent ${
       active
         ? kind === 'pk'
-          ? 'bg-accent/15 text-accent border border-accent/40'
+          ? 'bg-[var(--key)]/10 text-[var(--key)] border border-[var(--key)]/30'
           : 'bg-surface-3 text-content border border-border-strong'
         : 'text-subtle hover:bg-surface-hover hover:text-content border border-transparent'
     }`;
 
   const cardBorderClass = hasError
-    ? 'border-danger ring-2 ring-danger/30'
+    ? 'border-danger'
     : isSelected
-      ? 'border-accent ring-2 ring-accent/25 shadow-lg'
+      ? 'border-accent'
       : focusState.isConnected
-        ? 'border-accent/60 shadow-md'
-        : 'border-border hover:border-border-strong shadow-sm';
+        ? 'border-accent/60'
+        : 'border-border-strong hover:border-muted';
 
   return (
     <div
@@ -113,7 +113,8 @@ export const EntityNode: React.FC<NodeProps> = ({ id, selected }) => {
       data-entity-id={id}
       data-entity-name={name}
       data-compact-mode={compactMode ? 'true' : 'false'}
-      className={`relative rounded-lg border bg-surface transition-all duration-150 ${
+      data-selected={isSelected}
+      className={`diagram-card relative border bg-surface transition-colors duration-150 ${
         compactMode ? 'w-[300px]' : 'w-[368px]'
       } ${cardBorderClass} ${focusState.isDimmed ? 'opacity-55' : 'opacity-100'}`}
     >
@@ -136,11 +137,11 @@ export const EntityNode: React.FC<NodeProps> = ({ id, selected }) => {
       {compactMode ? (
         /* Compact Schema Overview Card */
         <div>
-          <div className="flex items-center justify-between gap-2 rounded-t-lg border-b border-border bg-surface-2 px-3 py-2">
+          <div className="flex items-center justify-between gap-2 rounded-t-[9px] border-b border-border bg-surface-2 px-3 py-2">
             <div className="flex min-w-0 items-center gap-1.5">
-              <GripVertical
+              <Database
                 size={13}
-                className="shrink-0 cursor-grab text-subtle active:cursor-grabbing"
+                className="shrink-0 cursor-grab text-content active:cursor-grabbing"
                 aria-hidden="true"
               />
               <div className="min-w-0">
@@ -189,7 +190,7 @@ export const EntityNode: React.FC<NodeProps> = ({ id, selected }) => {
                   >
                     <div className="flex min-w-0 items-center gap-1.5">
                       {attr.primaryKey ? (
-                        <KeyRound size={11} className="shrink-0 text-accent" aria-hidden="true" />
+                        <KeyRound size={11} className="shrink-0 text-[var(--key)]" aria-hidden="true" />
                       ) : (
                         <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-border-strong" />
                       )}
@@ -204,7 +205,7 @@ export const EntityNode: React.FC<NodeProps> = ({ id, selected }) => {
                           : attr.type}
                       </span>
                       {attr.primaryKey && (
-                        <span className="rounded bg-accent/15 px-1 py-0.5 text-[9px] font-semibold text-accent">
+                        <span className="rounded bg-[var(--key)]/10 px-1 py-0.5 text-[9px] font-semibold text-[var(--key)]">
                           PK
                         </span>
                       )}
@@ -229,11 +230,11 @@ export const EntityNode: React.FC<NodeProps> = ({ id, selected }) => {
         /* Full Inline-Editing Card */
         <>
           {/* Header (outer strip is draggable; inputs and buttons use nodrag nopan) */}
-          <div className="flex flex-col gap-2 rounded-t-lg border-b border-border bg-surface-2 px-3.5 py-2.5">
+          <div className="flex flex-col gap-2 rounded-t-[9px] border-b border-border bg-surface-2 px-3.5 py-2.5">
             <div className="flex items-center gap-1.5">
-              <GripVertical
-                size={14}
-                className="shrink-0 cursor-grab text-subtle active:cursor-grabbing"
+              <Database
+                size={17}
+                className="shrink-0 cursor-grab text-content active:cursor-grabbing"
                 aria-hidden="true"
               />
               <input
@@ -327,11 +328,11 @@ export const EntityNode: React.FC<NodeProps> = ({ id, selected }) => {
 
           {/* Attributes CSS Grid */}
           <div className="px-3 py-2.5">
-            <div className="grid grid-cols-[minmax(0,1fr)_94px_auto_auto] items-center gap-1 px-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-subtle">
+            <div className="grid grid-cols-[minmax(0,1fr)_110px_80px_46px] items-center gap-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-subtle">
               <span>Field</span>
               <span>Type</span>
-              <span className="text-right">Flags</span>
-              <span className="w-[38px]" aria-hidden="true" />
+              <span className="text-center">Flags</span>
+              <span className="w-[46px]" aria-hidden="true" />
             </div>
 
             <div className="divide-y divide-border/70">
@@ -347,13 +348,13 @@ export const EntityNode: React.FC<NodeProps> = ({ id, selected }) => {
 
                 return (
                   <div key={attrKey} className="py-1">
-                    <div className="grid grid-cols-[minmax(0,1fr)_94px_auto_auto] items-center gap-1">
+                    <div className="grid grid-cols-[minmax(0,1fr)_110px_80px_46px] items-center gap-1">
                       {/* Field Name */}
                       <div className="flex min-w-0 items-center gap-1">
                         {attr.primaryKey && (
                           <KeyRound
                             size={11}
-                            className="shrink-0 text-accent"
+                            className="shrink-0 text-[var(--key)]"
                             aria-hidden="true"
                           />
                         )}
@@ -374,7 +375,7 @@ export const EntityNode: React.FC<NodeProps> = ({ id, selected }) => {
                       {/* Data Type */}
                       <select
                         aria-label={`Attribute ${attr.name || index + 1} type`}
-                        className="nodrag nopan select w-[94px] !px-1.5 !py-1 font-mono !text-[11px] text-content"
+                        className="nodrag nopan select w-[110px] !border-transparent !bg-surface-2 hover:!border-border-strong focus:!border-accent !px-1 !py-1 font-mono !text-[11px] tracking-tight text-content"
                         value={attr.type}
                         onChange={(e) => {
                           handleAttributeChange(index, 'type', e.target.value);
@@ -560,7 +561,7 @@ export const EntityNode: React.FC<NodeProps> = ({ id, selected }) => {
 
             <button
               type="button"
-              className="nodrag nopan mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-border py-1.5 text-xs font-medium text-muted transition-colors hover:border-accent hover:bg-surface-hover hover:text-accent focus-visible:outline-2 focus-visible:outline-accent"
+              className="nodrag nopan mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-md border border-border bg-surface-2 py-1.5 text-xs font-medium text-muted transition-colors hover:border-accent hover:bg-surface-hover hover:text-accent focus-visible:outline-2 focus-visible:outline-accent"
               onClick={() => addAttribute(id)}
             >
               <Plus size={13} aria-hidden="true" />

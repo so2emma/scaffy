@@ -121,7 +121,6 @@ export const Canvas: React.FC<CanvasProps> = ({
   const autoLayout = useDiagramStore((state) => state.autoLayout);
   const takeSnapshot = useDiagramStore((state) => state.takeSnapshot);
   const recomputeEdgeHandles = useDiagramStore((state) => state.recomputeEdgeHandles);
-  const theme = useDiagramStore((state) => state.theme);
   const projectName = useDiagramStore((state) => state.projectName);
   const importVersion = useDiagramStore((state) => state.importVersion);
   const layoutVersion = useDiagramStore((state) => state.layoutVersion);
@@ -220,6 +219,16 @@ export const Canvas: React.FC<CanvasProps> = ({
     };
   }, [nodes.length, validationErrors.length]);
 
+  // The inspector opens alongside the first entity and reduces the canvas width.
+  const hasEntities = nodes.length > 0;
+  useEffect(() => {
+    if (!hasEntities) return;
+    const timer = setTimeout(() => {
+      fitView({ padding: 0.18, minZoom: 0.15, maxZoom: 1 });
+    }, 100);
+    return () => clearTimeout(timer);
+  }, [hasEntities, fitView]);
+
   // Fit view smoothly after imports or auto-layout
   useEffect(() => {
     if (importVersion === 0 && layoutVersion === 0) return;
@@ -266,7 +275,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       if (!viewportNode) throw new Error('Viewport not found');
 
       const dataUrl = await toPng(viewportNode, {
-        backgroundColor: theme === 'dark' ? '#1e1e1e' : '#f5f5f5',
+        backgroundColor: getComputedStyle(viewportNode).getPropertyValue('--c-canvas').trim(),
         width: imageWidth,
         height: imageHeight,
         style: {
@@ -780,7 +789,7 @@ export const Canvas: React.FC<CanvasProps> = ({
             showInteractive={false}
             fitViewOptions={{ padding: 0.18, minZoom: 0.15, maxZoom: 1.05 }}
           />
-          {showMiniMap && (
+          {showMiniMap && nodes.length > 0 && (
             <MiniMap
               pannable
               zoomable
@@ -793,21 +802,34 @@ export const Canvas: React.FC<CanvasProps> = ({
           )}
 
           {nodes.length === 0 && (
-            <div className="pointer-events-none absolute left-1/2 top-1/2 z-[5] -translate-x-1/2 -translate-y-1/2 text-center">
-              <div className="pointer-events-auto rounded-xl border border-border bg-surface px-9 py-8 shadow-lg">
-                <div className="mb-3.5 flex justify-center">
-                  <div className="rounded-lg border border-border bg-surface-2 p-3">
-                    <LayoutTemplate size={32} className="text-accent" aria-hidden="true" />
-                  </div>
-                </div>
-                <h3 className="mb-2 text-lg font-semibold text-content">
-                  Start Building Your Schema
+            <div className="pointer-events-none absolute left-1/2 top-1/2 z-[5] w-full max-w-xl -translate-x-1/2 -translate-y-1/2 text-center">
+              <div className="pointer-events-auto mx-auto w-fit px-5">
+                <svg viewBox="0 0 340 138" aria-hidden="true" className="mx-auto mb-6 w-80 max-w-full text-accent [@media(max-height:560px)]:hidden">
+                  <path d="M76 49H99Q109 49 109 59V73Q109 83 119 83H134M206 49H221Q231 49 231 59V78Q231 88 241 88H264" fill="none" stroke="currentColor" strokeWidth="1.6"/>
+                  {[[8,14],[256,54],[132,30]].map(([x,y],i) => (
+                    <g key={x} transform={`translate(${x} ${y})`} stroke={i === 2 ? 'currentColor' : 'var(--c-border-strong)'}>
+                      <rect width="76" height="76" rx="9" fill="var(--c-surface)" strokeWidth="1.5"/>
+                      <path d="M1 23V9Q1 1 9 1H67Q75 1 75 9V23Z" stroke="none" fill={i === 2 ? 'currentColor' : 'var(--c-surface-3)'} />
+                      <path d="M12 12h7m6 0h23" stroke={i === 2 ? 'var(--c-primary-fg)' : 'var(--c-muted)'} strokeWidth="4" strokeLinecap="round"/>
+                      {[35,49,63].map((cy,j) => (
+                        <g key={cy} stroke="none" fill="var(--c-border-strong)">
+                          <rect x="10" y={cy-3} width="6" height="6" rx="2" fill={j===0 ? 'currentColor' : undefined}/>
+                          <rect x="22" y={cy-2} width={[31,42,23][j]} height="4" rx="2"/>
+                        </g>
+                      ))}
+                    </g>
+                  ))}
+                  {[[84,49],[132,83],[208,49],[256,88]].map(([cx,cy]) => (
+                    <circle key={cx} cx={cx} cy={cy} r="3.5" fill="var(--c-surface)" stroke="currentColor" strokeWidth="2"/>
+                  ))}
+                </svg>
+                <h3 className="mb-2.5 text-2xl font-semibold tracking-tight text-content sm:text-[28px]">
+                  Design your schema
                 </h3>
-                <p className="mb-5 max-w-sm text-sm text-muted">
-                  Create entities from scratch, load a pre-built domain template, or import SQL DDL
-                  to generate your backend and services.
+                <p className="mx-auto mb-6 max-w-sm text-sm leading-6 text-muted">
+                  Add your first entity, start from a template, or import an existing SQL schema.
                 </p>
-                <div className="flex flex-wrap items-center justify-center gap-2">
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
                   <button
                     type="button"
                     className="btn btn-accent shadow-sm"
@@ -826,7 +848,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                   </button>
                   <button
                     type="button"
-                    className="btn btn-ghost"
+                    className="btn btn-secondary"
                     onClick={onOpenImport}
                   >
                     <Upload size={14} aria-hidden="true" />

@@ -232,7 +232,7 @@ export const RelationshipPanel: React.FC = () => {
                 aria-pressed={!!isSelected}
                 className={`rounded-md border px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide transition-colors ${
                   isSelected
-                    ? 'border-accent bg-accent text-white'
+                    ? 'border-accent bg-accent text-primary-fg'
                     : 'border-border bg-surface-2 text-muted hover:border-border-strong hover:text-content'
                 }`}
                 onClick={() => handleCascadeToggle(option)}

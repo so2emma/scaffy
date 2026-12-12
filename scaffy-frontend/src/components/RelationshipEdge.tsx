@@ -76,7 +76,7 @@ function resolveEndMarkers(
 export const ErdMarkerDefs: React.FC = () => {
   const theme = useDiagramStore((state) => state.theme);
   const palette = theme === 'dark' ? EDGE_COLORS_DARK : EDGE_COLORS_LIGHT;
-  const canvasFill = theme === 'dark' ? '#1e1e1e' : '#f5f5f5';
+  const canvasFill = 'var(--c-canvas)';
   const types: RelationshipType[] = ['ONE_TO_ONE', 'ONE_TO_MANY', 'MANY_TO_ONE', 'MANY_TO_MANY'];
   const kinds: MarkerKind[] = ['one-mandatory', 'one-optional', 'many-mandatory', 'many-optional'];
 

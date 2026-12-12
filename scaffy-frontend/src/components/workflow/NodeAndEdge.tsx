@@ -37,7 +37,8 @@ const BRANCH_EDGE_STROKE: Record<string, string> = {
 export const WorkflowNodeCard = memo(function WorkflowNodeCard({ id, data, selected }: NodeProps) {
   const d = data as WFNode['data'];
   const def = getNodeDef(d.kind);
-  const color = CATEGORY_META[def.category].color;
+  const category = CATEGORY_META[def.category];
+  const color = `color-mix(in srgb, ${category.color} 64%, var(--c-content))`;
   const Icon = ICONS[def.icon];
   const issues = useContext(IssuesContext).get(id) || [];
   const errors = issues.filter((i) => i.level === 'error');
@@ -73,57 +74,63 @@ export const WorkflowNodeCard = memo(function WorkflowNodeCard({ id, data, selec
   }
 
   const ring = failed
-    ? 'border-danger ring-2 ring-danger/40'
+    ? 'border-danger'
     : selected
-      ? 'border-accent ring-2 ring-accent/30'
+      ? 'border-accent'
       : visited
-        ? 'border-success ring-2 ring-success/30'
+        ? 'border-success'
         : errors.length
           ? 'border-danger/60'
-          : 'border-border hover:border-border-strong';
+          : 'border-border-strong hover:border-muted';
 
   return (
     <div
       data-testid="wf-node"
       data-kind={d.kind}
       aria-label={`${d.title} step`}
-      className={`relative rounded-lg border bg-surface shadow-sm transition-shadow hover:shadow-md ${ring} ${highlight && !visited ? 'opacity-50' : ''}`}
+      data-selected={selected}
+      className={`diagram-card relative border bg-surface transition-colors ${ring} ${highlight && !visited ? 'opacity-50' : ''}`}
       style={{ width: NODE_W, height: NODE_H }}
     >
       {!trigger && <Handle type="target" position={Position.Top} id="in" />}
-      <div className="absolute inset-y-0 left-0 w-1 rounded-l-lg" style={{ background: color }} />
-      <div className="flex h-full gap-3 py-2.5 pl-4 pr-3">
+      <div className="flex h-12 items-center gap-2.5 rounded-t-[9px] border-b border-border bg-surface-2 px-3">
         <span
-          className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md"
-          style={{ background: `${color}1f`, color }}
+          className="flex size-8 shrink-0 items-center justify-center rounded-md"
+          style={{ background: `color-mix(in srgb, ${category.color} 12%, transparent)`, color }}
+          title={category.label}
         >
-          <Icon size={16} aria-hidden="true" />
+          <Icon size={17} aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <span className="text-[0.62rem] font-semibold uppercase tracking-wider" style={{ color }}>
+          <div className="flex items-center gap-1.5 text-[10px] font-semibold leading-4 tracking-wide text-muted">
+            <span className="truncate">
               {d.kind === 'entry.method' ? 'Service Entry' : trigger ? 'Trigger' : def.label}
             </span>
             {entryBadge && (
-              <span className="rounded bg-accent/15 px-1 py-0.5 font-mono text-[0.58rem] font-bold text-accent">
+              <span className="rounded bg-surface-3 px-1 font-mono text-[10px] text-content">
                 {entryBadge}
               </span>
             )}
-            {visited && !failed && <CheckCircle2 size={12} className="text-success" aria-label="Ran" />}
-            {failed && <XCircle size={12} className="text-danger" aria-label="Failed" />}
+            {visited && !failed && <CheckCircle2 size={12} className="shrink-0 text-success" aria-label="Ran" />}
+            {failed && <XCircle size={12} className="shrink-0 text-danger" aria-label="Failed" />}
           </div>
-          <div className="truncate text-sm font-semibold text-content">{d.title}</div>
-          <div className="line-clamp-2 text-xs leading-snug text-muted">{cardSummary}</div>
+          <div className={`truncate font-semibold leading-[18px] text-content ${d.title.length > 26 ? "text-xs" : "text-sm"}`} title={d.title}>{d.title}</div>
         </div>
         {issues.length > 0 && (
           <span
             title={issues.map((i) => i.message).join('\n')}
-            className={`flex h-5 min-w-5 shrink-0 items-center justify-center gap-0.5 rounded-full px-1 text-[0.65rem] font-bold text-white ${errors.length ? 'bg-danger' : 'bg-warning'}`}
+            className={`flex h-5 min-w-5 shrink-0 items-center justify-center gap-0.5 rounded-full px-1 text-[0.65rem] font-bold ${errors.length ? 'bg-danger/15 text-danger' : 'bg-warning/15 text-warning'}`}
           >
             <AlertTriangle size={10} aria-hidden="true" />
             {issues.length}
           </span>
         )}
+      </div>
+
+      <div className="flex h-[38px] items-center px-3" title={cardSummary}>
+        <span className="line-clamp-2 break-words font-mono text-[11px] leading-[15px] text-muted">
+          {cardSummary}
+        </span>
       </div>
 
       {def.outputs.map((o, i) => {
@@ -161,7 +168,7 @@ export const WorkflowNodeCard = memo(function WorkflowNodeCard({ id, data, selec
                   e.stopPropagation();
                   if (e.detail === 0) openPicker(e.currentTarget, { after: { nodeId: id, handle: o.id } });
                 }}
-                className="nodrag nopan absolute flex h-6 w-6 -translate-x-1/2 items-center justify-center rounded-full border border-dashed border-border-strong bg-surface text-muted shadow-sm transition-colors hover:border-accent hover:bg-accent hover:text-white"
+                className="nodrag nopan absolute flex h-6 w-6 -translate-x-1/2 items-center justify-center rounded-full border border-dashed border-border-strong bg-surface text-muted shadow-sm transition-colors hover:border-accent hover:bg-accent hover:text-primary-fg"
                 style={{ left, bottom: multi ? -56 : -40 }}
               >
                 <Plus size={13} aria-hidden="true" />
@@ -249,7 +256,7 @@ export const WorkflowEdge = memo(function WorkflowEdge(props: EdgeProps) {
               e.stopPropagation();
               if (e.detail === 0) openPicker(e.currentTarget, { edgeId: id });
             }}
-            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border bg-surface text-muted shadow-sm transition-colors hover:border-accent hover:bg-accent hover:text-white ${
+            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border bg-surface text-muted shadow-sm transition-colors hover:border-accent hover:bg-accent hover:text-primary-fg ${
               selected ? 'border-accent opacity-100' : 'border-border-strong opacity-85 hover:opacity-100'
             }`}
           >

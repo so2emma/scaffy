@@ -695,7 +695,7 @@ const StateMachineEditor: React.FC<StateMachineEditorProps> = ({
                                       isSelf
                                         ? 'cursor-default border-transparent bg-surface-3/40 text-subtle/50'
                                         : active
-                                          ? 'border-accent bg-accent text-white'
+                                          ? 'border-accent bg-accent text-primary-fg'
                                           : 'border-border bg-surface text-subtle hover:border-accent/60'
                                     }`}
                                   >

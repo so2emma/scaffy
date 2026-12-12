@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import Editor, { DiffEditor } from '@monaco-editor/react';
+import Editor, { DiffEditor, loader } from '@monaco-editor/react';
 import { useDiagramStore } from '../store/useDiagramStore';
 import useWorkflowStore, { collectStateMachines } from '../store/useWorkflowStore';
 import { buildDiagramPayloadWithServices } from '../workflow/codegen/serviceSpec';
-import { API_BASE, downloadProject } from '../workflow/codegen/download';
+import { API } from '../constants/api';
+import { downloadProject } from '../workflow/codegen/download';
 import { useWorkflowUi } from './workflow/shared';
 import { useToast } from '../hooks/useToast';
 import {
@@ -12,6 +13,8 @@ import {
   Search, GitCompare, Download, SlidersHorizontal, Layers, X, FileArchive,
   Cloud, Save, BarChart3, Workflow as WorkflowIcon,
 } from 'lucide-react';
+
+loader.config({ paths: { vs: '/monaco/vs' } });
 
 interface CodePreviewDrawerProps {
   selectedEntityName: string | null;
@@ -590,7 +593,7 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
     try {
       const schema = getDiagramSchema();
       const payload = buildDiagramPayloadWithServices(schema, services, workflows, sharedStateMachines);
-      const response = await fetch(`${API_BASE}/api/scaffold/preview/all`, {
+      const response = await fetch(`${API}/api/scaffold/preview/all`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -623,7 +626,7 @@ export const CodePreviewDrawer: React.FC<CodePreviewDrawerProps> = ({ selectedEn
         sharedStateMachines,
         compareFramework,
       );
-      const response = await fetch(`${API_BASE}/api/scaffold/preview/all`, {
+      const response = await fetch(`${API}/api/scaffold/preview/all`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),

@@ -1,7 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import { usePanelTransition } from '../hooks/usePanelTransition';
+import { API } from '../constants/api';
+import React, { useState } from 'react';
 import {
-  X, LayoutTemplate, Plus, Globe, User, Package, ShoppingCart, Building2, Users, FileText,
-  Stethoscope, KanbanSquare, Hotel, GraduationCap, MoreVertical, Edit2, Trash2, Loader2, Sparkles
+  X, LayoutTemplate, Plus, Globe, Package, ShoppingCart, Building2, Users, FileText,
+  Stethoscope, KanbanSquare, Hotel, GraduationCap, MoreVertical, Trash2, Loader2
 } from 'lucide-react';
 import { useAuthStore } from '../store/useAuthStore';
 import { useDiagramStore } from '../store/useDiagramStore';
@@ -75,15 +77,11 @@ const CATEGORY_COLORS: Record<string, string> = {
   General: '#94a3b8',
 };
 
-const API = 'http://localhost:8080';
-
 export const UserTemplatesPanel: React.FC<UserTemplatesPanelProps> = ({ isOpen, onClose }) => {
   const { user } = useAuthStore();
   const { getDiagramSchema, importDiagram, autoLayout, nodes } = useDiagramStore();
   const { showToast } = useToast();
 
-  const [visible, setVisible] = useState(false);
-  const [animating, setAnimating] = useState(false);
   const [activeTab, setActiveTab] = useState<'mine' | 'community'>('mine');
   const [templates, setTemplates] = useState<TemplateItem[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -99,23 +97,6 @@ export const UserTemplatesPanel: React.FC<UserTemplatesPanelProps> = ({ isOpen, 
 
   // Menu dropdown for template cards
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (isOpen) {
-      setVisible(true);
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => setAnimating(true));
-      });
-      fetchTemplates(activeTab);
-    } else {
-      setAnimating(false);
-      const timer = setTimeout(() => {
-        setVisible(false);
-        setOpenMenuId(null);
-      }, 250);
-      return () => clearTimeout(timer);
-    }
-  }, [isOpen, activeTab]);
 
   const fetchTemplates = async (tab: 'mine' | 'community') => {
     setIsLoading(true);
@@ -135,6 +116,17 @@ export const UserTemplatesPanel: React.FC<UserTemplatesPanelProps> = ({ isOpen, 
       setIsLoading(false);
     }
   };
+
+  const { visible, animating } = usePanelTransition(isOpen, {
+    tab: activeTab,
+    duration: 250,
+    onOpen: () => {
+      fetchTemplates(activeTab);
+    },
+    onClosed: () => {
+      setOpenMenuId(null);
+    },
+  });
 
   const handleUseTemplate = (tmpl: TemplateItem) => {
     if (nodes.length > 0) {

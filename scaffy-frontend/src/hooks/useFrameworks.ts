@@ -1,3 +1,4 @@
+import { API } from '../constants/api';
 import { useQuery } from "@tanstack/react-query";
 
 export interface FeatureDescriptor {
@@ -17,7 +18,7 @@ export interface FrameworkDescriptor {
 }
 
 async function fetchFrameworks(): Promise<FrameworkDescriptor[]> {
-  const response = await fetch("http://localhost:8080/api/scaffold/frameworks");
+  const response = await fetch(`${API}/api/scaffold/frameworks`);
   if (!response.ok) {
     throw new Error(`Failed to fetch frameworks: ${response.statusText}`);
   }

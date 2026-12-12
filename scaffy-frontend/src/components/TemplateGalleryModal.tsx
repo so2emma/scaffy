@@ -1,7 +1,9 @@
+import { usePanelTransition } from '../hooks/usePanelTransition';
+import { API } from '../constants/api';
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   X, Search, LayoutTemplate, ShoppingCart, Building2, Users, FileText, Package, Loader2,
-  Stethoscope, KanbanSquare, Hotel, GraduationCap, Globe, Sparkles
+  Stethoscope, KanbanSquare, Hotel, GraduationCap, Globe
 } from 'lucide-react';
 import { useTemplates } from '../hooks/useTemplates';
 import { useDiagramStore } from '../store/useDiagramStore';
@@ -46,8 +48,6 @@ const ICON_MAP: Record<string, React.FC<{ size?: number; className?: string }>> 
   GraduationCap,
 };
 
-const API = 'http://localhost:8080';
-
 export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({ isOpen, onClose }) => {
   const { templates, isLoading: isLoadingBuiltIn, fetchTemplateDiagram } = useTemplates();
   const { showToast } = useToast();
@@ -60,28 +60,8 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({ isOp
   const [isLoadingCommunity, setIsLoadingCommunity] = useState(false);
 
   const [search, setSearch] = useState('');
-  const [animating, setAnimating] = useState(false);
-  const [visible, setVisible] = useState(false);
   const [loadingTemplate, setLoadingTemplate] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (isOpen) {
-      setVisible(true);
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => setAnimating(true));
-      });
-      setTimeout(() => searchRef.current?.focus(), 100);
-      fetchCommunityTemplates();
-    } else {
-      setAnimating(false);
-      const timer = setTimeout(() => {
-        setVisible(false);
-        setSearch('');
-      }, 200);
-      return () => clearTimeout(timer);
-    }
-  }, [isOpen]);
 
   const fetchCommunityTemplates = async () => {
     setIsLoadingCommunity(true);
@@ -92,12 +72,22 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({ isOp
         setCommunityTemplates(data);
       }
     } catch (err) {
-      console.warn('Backend server unreachable at http://localhost:8080:', err);
+      console.warn('Backend server unreachable:', err);
       setCommunityTemplates([]);
     } finally {
       setIsLoadingCommunity(false);
     }
   };
+
+  const { visible, animating } = usePanelTransition(isOpen, {
+    onOpen: () => {
+      searchRef.current?.focus();
+      fetchCommunityTemplates();
+    },
+    onClosed: () => {
+      setSearch('');
+    },
+  });
 
   const filteredBuiltIn = useMemo(() => {
     if (!search.trim()) return templates;

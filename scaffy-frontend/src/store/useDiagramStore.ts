@@ -30,6 +30,11 @@ export interface ValidationError {
   message: string;
 }
 
+// The API uses a display label for missing names. Keep it distinct from a real entity named Unknown.
+export function entityErrorTarget(error: ValidationError) {
+  return error.target === 'Unknown' && error.message === 'Entity name is missing' ? '' : error.target;
+}
+
 export interface ValidationConfig {
   required: boolean;
   minSize: number | null;

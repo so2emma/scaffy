@@ -1,5 +1,6 @@
+import { API } from '../constants/api';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { useDiagramStore } from '../store/useDiagramStore';
+import { entityErrorTarget, useDiagramStore } from '../store/useDiagramStore';
 import { useAuthStore } from '../store/useAuthStore';
 import useWorkflowStore, { collectStateMachines } from '../store/useWorkflowStore';
 import { FRAMEWORK_FEATURES } from '../constants/frameworkFeatures';
@@ -135,7 +136,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }, [nodes, entitySearch]);
 
   const errorTargets = useMemo(
-    () => new Set(validationErrors.map((e) => e.target.toLowerCase())),
+    () => new Set(validationErrors.map((e) => entityErrorTarget(e).toLowerCase())),
     [validationErrors],
   );
 
@@ -173,7 +174,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       try {
         const schema = useDiagramStore.getState().getDiagramSchema();
         const workflowsJson = serializeWorkflowsForCloud();
-        await fetch(`http://localhost:8080/api/projects/${currentProjectId}`, {
+        await fetch(`${API}/api/projects/${currentProjectId}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
@@ -211,7 +212,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       try {
         const schema = useDiagramStore.getState().getDiagramSchema();
         const workflowsJson = serializeWorkflowsForCloud();
-        const res = await fetch(`http://localhost:8080/api/projects/${currentProjectId}`, {
+        const res = await fetch(`${API}/api/projects/${currentProjectId}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
@@ -418,7 +419,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             ) : (
               filteredNodes.map((node) => {
                 const isSelected = node.id === selectedNodeId;
-                const hasErr = errorTargets.has(node.data.name.toLowerCase());
+                const hasErr = errorTargets.has(node.data.name.trim().toLowerCase());
                 return (
                   <div
                     key={node.id}

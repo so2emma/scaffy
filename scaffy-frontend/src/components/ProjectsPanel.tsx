@@ -1,7 +1,9 @@
+import { usePanelTransition } from '../hooks/usePanelTransition';
+import { API } from '../constants/api';
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   X, Search, Star, Clock, Folder, MoreVertical, RotateCcw, Trash2, Edit2, Copy,
-  ChevronDown, Save, Plus, FolderKanban, Loader2, Sparkles
+  ChevronDown, Save, Plus, FolderKanban, Loader2
 } from 'lucide-react';
 import { useAuthStore } from '../store/useAuthStore';
 import { useDiagramStore } from '../store/useDiagramStore';
@@ -33,8 +35,6 @@ interface VersionSummary {
   createdAt: string;
 }
 
-const API = 'http://localhost:8080';
-
 export function timeAgo(dateStr: string | Date): string {
   if (!dateStr) return '';
   const seconds = Math.floor((Date.now() - new Date(dateStr).getTime()) / 1000);
@@ -52,8 +52,6 @@ export const ProjectsPanel: React.FC<ProjectsPanelProps> = ({ isOpen, onClose })
   const { getDiagramSchema, importDiagram, autoLayout } = useDiagramStore();
   const { showToast } = useToast();
 
-  const [visible, setVisible] = useState(false);
-  const [animating, setAnimating] = useState(false);
   const [activeTab, setActiveTab] = useState<'all' | 'favorites' | 'recent'>('all');
   const [search, setSearch] = useState('');
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -77,25 +75,6 @@ export const ProjectsPanel: React.FC<ProjectsPanelProps> = ({ isOpen, onClose })
   const [versionHistoryProject, setVersionHistoryProject] = useState<ProjectSummary | null>(null);
   const [versions, setVersions] = useState<VersionSummary[]>([]);
   const [isLoadingVersions, setIsLoadingVersions] = useState(false);
-
-  useEffect(() => {
-    if (isOpen) {
-      setVisible(true);
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => setAnimating(true));
-      });
-      fetchProjects(activeTab);
-    } else {
-      setAnimating(false);
-      const timer = setTimeout(() => {
-        setVisible(false);
-        setSearch('');
-        setOpenMenuId(null);
-        setVersionHistoryProject(null);
-      }, 250);
-      return () => clearTimeout(timer);
-    }
-  }, [isOpen, activeTab]);
 
   useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => {
@@ -133,6 +112,19 @@ export const ProjectsPanel: React.FC<ProjectsPanelProps> = ({ isOpen, onClose })
       setIsLoading(false);
     }
   };
+
+  const { visible, animating } = usePanelTransition(isOpen, {
+    tab: activeTab,
+    duration: 250,
+    onOpen: () => {
+      fetchProjects(activeTab);
+    },
+    onClosed: () => {
+      setSearch('');
+      setOpenMenuId(null);
+      setVersionHistoryProject(null);
+    },
+  });
 
   const filteredProjects = useMemo(() => {
     if (!search.trim()) return projects;

@@ -11,7 +11,7 @@ import {
   Table2,
   Trash2,
 } from 'lucide-react';
-import { useDiagramStore, Attribute } from '../store/useDiagramStore';
+import { entityErrorTarget, useDiagramStore, Attribute } from '../store/useDiagramStore';
 import { EnumValuesInput, NumericConstraintInput } from './EnumValuesInput';
 
 export const ATTRIBUTE_TYPES = [
@@ -81,7 +81,7 @@ export const EntityNode: React.FC<NodeProps> = ({ id, selected }) => {
   if (!node) return null;
 
   const { name, tableName, attributes } = node.data;
-  const nodeErrors = validationErrors.filter((e) => e.target === name);
+  const nodeErrors = validationErrors.filter((e) => entityErrorTarget(e) === name.trim());
   const hasError = nodeErrors.length > 0;
   const isSelected = Boolean(selected || selectedNodeId === id);
 

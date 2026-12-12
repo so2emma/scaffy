@@ -13,12 +13,13 @@ public final class DockerFileGenerator {
         switch (framework.toUpperCase()) {
             case "SPRING_BOOT":
                 return """
-                        FROM eclipse-temurin:21-jdk-alpine AS build
+                        FROM eclipse-temurin:17-jdk-alpine AS build
                         WORKDIR /app
                         COPY pom.xml .
                         COPY src ./src
-                        RUN ./mvnw package -DskipTests
-                        FROM eclipse-temurin:21-jre-alpine
+                        # Use Maven directly (generated projects don't include wrapper)
+                        RUN apk add --no-cache maven && mvn package -DskipTests
+                        FROM eclipse-temurin:17-jre-alpine
                         WORKDIR /app
                         COPY --from=build /app/target/*.jar app.jar
                         EXPOSE 8080
@@ -342,8 +343,9 @@ public final class DockerFileGenerator {
                               - uses: actions/checkout@v4
                               - uses: actions/setup-java@v4
                                 with:
-                                  java-version: '21'
+                                  java-version: '17'
                                   distribution: 'temurin'
+                                  cache: 'maven'
                               - name: Build and test
                                 run: mvn verify
                               - name: Build Docker image

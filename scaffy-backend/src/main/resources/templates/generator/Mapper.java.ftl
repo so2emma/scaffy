@@ -12,16 +12,29 @@ import java.util.List;
 public interface ${name}Mapper {
 
     @Mapping(target = "${primaryKeyName}", ignore = true)
+    <#if softDelete?? && softDelete>
+    @Mapping(target = "deletedAt", ignore = true)
+    </#if>
     <#list relations as rel>
     @Mapping(target = "${rel.fieldName}", ignore = true)
     </#list>
     ${name} toEntity(${name}RequestDto dto);
 
+    <#list relations as rel>
+    <#if (rel.relationType == "ONE_TO_ONE" || rel.relationType == "MANY_TO_ONE") && rel.otherFieldName?? && rel.otherFieldName != "">
+    @Mapping(target = "${rel.fieldName}.${rel.otherFieldName}", ignore = true)
+    <#elseif rel.relationType == "ONE_TO_MANY" || rel.relationType == "MANY_TO_MANY">
+    @Mapping(target = "${rel.fieldName}", ignore = true)
+    </#if>
+    </#list>
     ${name}ResponseDto toDto(${name} entity);
     
     List<${name}ResponseDto> toDtoList(List<${name}> entities);
 
     @Mapping(target = "${primaryKeyName}", ignore = true)
+    <#if softDelete?? && softDelete>
+    @Mapping(target = "deletedAt", ignore = true)
+    </#if>
     <#list relations as rel>
     @Mapping(target = "${rel.fieldName}", ignore = true)
     </#list>

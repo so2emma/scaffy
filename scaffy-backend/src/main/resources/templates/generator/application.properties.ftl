@@ -21,3 +21,7 @@ spring.jpa.properties.hibernate.format_sql=true
 # Flyway configuration
 spring.flyway.enabled=<#if flywayMigration?? && flywayMigration>true<#else>false</#if>
 spring.flyway.baseline-on-migrate=true
+<#if addonProperties?? && addonProperties?has_content>
+
+${addonProperties}
+</#if>

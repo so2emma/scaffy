@@ -20,6 +20,17 @@ public class GlobalExceptionHandler {
                 "message", ex.getMessage()
         ));
     }
+<#if hasBusinessException?? && hasBusinessException>
+
+    @ExceptionHandler(BusinessException.class)
+    public ResponseEntity<Map<String, String>> handleBusinessException(BusinessException ex) {
+        HttpStatus status = ex.getStatus() != null ? ex.getStatus() : HttpStatus.BAD_REQUEST;
+        return ResponseEntity.status(status).body(Map.of(
+                "error", status.getReasonPhrase(),
+                "message", ex.getMessage() != null ? ex.getMessage() : status.getReasonPhrase()
+        ));
+    }
+</#if>
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<Map<String, String>> handleValidationExceptions(MethodArgumentNotValidException ex) {

@@ -65,6 +65,9 @@
             <artifactId>spring-boot-starter-test</artifactId>
             <scope>test</scope>
         </dependency>
+<#if addonDependencies?? && addonDependencies?has_content>
+${addonDependencies}
+</#if>
     </dependencies>
 
     <build>

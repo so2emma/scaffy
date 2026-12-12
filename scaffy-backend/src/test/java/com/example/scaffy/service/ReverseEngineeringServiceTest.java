@@ -17,6 +17,9 @@ public class ReverseEngineeringServiceTest {
     @Autowired
     private ReverseEngineeringService reverseEngineeringService;
 
+    @Autowired
+    private ValidationService validationService;
+
     @Test
     public void testParseDdlSuccess() {
         String ddl = """
@@ -243,6 +246,131 @@ public class ReverseEngineeringServiceTest {
 
         // Clean up
         deleteDirectory(tempDir.toFile());
+    }
+
+    @Test
+    public void testParseDdlInlineReferencesConstraintsAndPostgresTypes() {
+        String ddl = """
+            CREATE TABLE "public"."users" (
+                id BIGSERIAL PRIMARY KEY,
+                email VARCHAR(120) NOT NULL,
+                is_active BOOL NOT NULL DEFAULT TRUE,
+                CONSTRAINT uq_users_email UNIQUE (email)
+            );
+
+            CREATE  TABLE
+            IF NOT EXISTS public.orders (
+                id SERIAL PRIMARY KEY,
+                total NUMERIC(10, 2) NOT NULL,
+                user_id BIGINT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+                status VARCHAR(32),
+                CONSTRAINT chk_orders_total CHECK (total >= 0),
+                INDEX idx_orders_status (status)
+            ) PARTITION BY RANGE (id); -- trailing comment without newline""";
+
+        DiagramDto diagram = reverseEngineeringService.parseDdl(ddl);
+
+        assertNotNull(diagram);
+        assertEquals(2, diagram.getEntities().size());
+
+        EntityDto users = diagram.getEntities().stream()
+                .filter(e -> e.getName().equals("Users"))
+                .findFirst()
+                .orElse(null);
+        assertNotNull(users);
+        assertEquals("users", users.getTableName());
+        assertEquals(3, users.getAttributes().size());
+        assertEquals("Long", users.getAttributes().get(0).getType());
+        assertTrue(users.getAttributes().get(0).isPrimaryKey());
+        assertEquals("Boolean", users.getAttributes().get(2).getType());
+
+        EntityDto orders = diagram.getEntities().stream()
+                .filter(e -> e.getName().equals("Orders"))
+                .findFirst()
+                .orElse(null);
+        assertNotNull(orders);
+        assertEquals("orders", orders.getTableName());
+        assertEquals(3, orders.getAttributes().size());
+        assertEquals("Integer", orders.getAttributes().get(0).getType());
+        assertEquals("BigDecimal", orders.getAttributes().get(1).getType());
+
+        assertEquals(1, diagram.getRelationships().size());
+        RelationshipDto rel = diagram.getRelationships().get(0);
+        assertEquals("Orders", rel.getFrom());
+        assertEquals("Users", rel.getTo());
+        assertEquals("MANY_TO_ONE", rel.getType());
+        assertEquals("user", rel.getFromField());
+        assertEquals(Boolean.FALSE, rel.getFromNullable());
+    }
+
+    @Test
+    public void testParseDdlJoinTableWithInlineReferences() {
+        String ddl = """
+            CREATE TABLE students (id BIGINT PRIMARY KEY, name VARCHAR(80));
+            CREATE TABLE courses (id BIGINT PRIMARY KEY, title VARCHAR(120));
+            CREATE TABLE enrollments (
+                student_id BIGINT REFERENCES students(id),
+                course_id BIGINT REFERENCES courses(id),
+                PRIMARY KEY (student_id, course_id)
+            );
+            """;
+
+        DiagramDto diagram = reverseEngineeringService.parseDdl(ddl);
+        assertEquals(2, diagram.getEntities().size());
+        assertEquals(1, diagram.getRelationships().size());
+        RelationshipDto m2m = diagram.getRelationships().get(0);
+        assertEquals("MANY_TO_MANY", m2m.getType());
+        assertEquals("enrollments", m2m.getJoinTable());
+    }
+
+    @Test
+    public void testParseDdlRemovesForeignKeyScalarAttributesAndDisambiguatesMultipleFks() {
+        String ddl = """
+            CREATE TABLE tenant (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                name VARCHAR(255) NOT NULL,
+                created_by UUID,
+                modified_by UUID,
+                deleted_at TIMESTAMP,
+                CONSTRAINT uq_tenant_name UNIQUE (name),
+                CONSTRAINT ck_tenant_status CHECK (name <> '')
+            );
+
+            CREATE TABLE users (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                email VARCHAR(255) NOT NULL,
+                tenant_id UUID REFERENCES tenant (id)
+            );
+
+            ALTER TABLE tenant ADD CONSTRAINT fk_tenant_created_by FOREIGN KEY (created_by) REFERENCES users (id);
+            ALTER TABLE tenant ADD CONSTRAINT fk_tenant_modified_by FOREIGN KEY (modified_by) REFERENCES users (id);
+
+            CREATE TABLE certification (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                certified_by UUID REFERENCES users (id),
+                created_by UUID REFERENCES users (id),
+                modified_by UUID REFERENCES users (id)
+            );
+            """;
+
+        DiagramDto diagram = reverseEngineeringService.parseDdl(ddl);
+        var errors = validationService.validate(diagram);
+        assertTrue(errors.isEmpty(), "Expected 0 validation errors but got: " + errors);
+
+        EntityDto tenant = diagram.getEntities().stream()
+                .filter(e -> e.getName().equals("Tenant"))
+                .findFirst()
+                .orElseThrow();
+        // created_by and modified_by are now relationships to Users, not conflicting scalar attributes
+        assertTrue(tenant.getAttributes().stream().noneMatch(a -> a.getName().equalsIgnoreCase("createdBy")));
+        assertTrue(tenant.getAttributes().stream().noneMatch(a -> a.getName().equalsIgnoreCase("modifiedBy")));
+
+        long certificationToUsers = diagram.getRelationships().stream()
+                .filter(r -> r.getFrom().equals("Certification") && r.getTo().equals("Users"))
+                .map(RelationshipDto::getToField)
+                .distinct()
+                .count();
+        assertEquals(3, certificationToUsers);
     }
 
     private void deleteDirectory(java.io.File file) {

@@ -3,14 +3,16 @@ package com.example.scaffy.service.impl;
 import com.example.scaffy.model.*;
 import com.example.scaffy.service.CodeGenerator;
 import com.example.scaffy.service.DockerFileGenerator;
+import com.example.scaffy.service.GenContext;
+import com.example.scaffy.service.GeneratorAddon;
+import com.example.scaffy.service.codegen.SpringServiceCodegen;
+import com.example.scaffy.service.codegen.SpringServiceSupportEmitter;
 import freemarker.template.Configuration;
 import freemarker.template.Template;
 import freemarker.template.TemplateExceptionHandler;
 import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayOutputStream;
-import java.io.OutputStreamWriter;
-import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.zip.ZipEntry;
@@ -21,8 +23,18 @@ import java.util.List;
 public class SpringBootCodeGenerator implements CodeGenerator {
 
     private final Configuration freemarkerConfig;
+    private final List<GeneratorAddon> addons;
 
     public SpringBootCodeGenerator() {
+        this(List.of());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public SpringBootCodeGenerator(List<GeneratorAddon> addons) {
+        this.addons = addons.stream()
+                .filter(a -> a.appliesTo("SPRING_BOOT"))
+                .sorted(java.util.Comparator.comparingInt(GeneratorAddon::order))
+                .toList();
         this.freemarkerConfig = new Configuration(Configuration.VERSION_2_3_32);
         this.freemarkerConfig.setClassForTemplateLoading(this.getClass(), "/templates/generator");
         this.freemarkerConfig.setDefaultEncoding("UTF-8");
@@ -59,12 +71,20 @@ public class SpringBootCodeGenerator implements CodeGenerator {
 
     @Override
     public List<FeatureDescriptor> getAvailableFeatures() {
-        return List.of(
+        List<FeatureDescriptor> all = new ArrayList<>(List.of(
                 new FeatureDescriptor("openApi", "OpenAPI / Swagger Docs", "Generates OpenAPI 3.0 documentation with Swagger UI", true),
                 new FeatureDescriptor("mockitoTests", "Mockito Unit Tests", "Generates service-layer unit tests using Mockito", false),
                 new FeatureDescriptor("flywayMigration", "Flyway Migration", "Generates versioned SQL migration scripts for Flyway", false),
                 new FeatureDescriptor("dockerFile", "Dockerfile + Compose + CI", "Generates Dockerfile, docker-compose.yml, and GitHub Actions CI workflow", false)
-        );
+        ));
+        // Addons advertise their own toggles so new capabilities appear in the UI without editing this list.
+        Set<String> seen = all.stream().map(FeatureDescriptor::id).collect(java.util.stream.Collectors.toCollection(HashSet::new));
+        for (GeneratorAddon addon : addons) {
+            for (FeatureDescriptor f : addon.features()) {
+                if (seen.add(f.id())) all.add(f);
+            }
+        }
+        return all;
     }
 
     @Override
@@ -72,184 +92,16 @@ public class SpringBootCodeGenerator implements CodeGenerator {
         return "SPRING_BOOT".equalsIgnoreCase(framework) || framework == null || framework.trim().isEmpty();
     }
 
-    @Override
-    public byte[] generateZip(DiagramDto diagram) throws Exception {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        try (ZipOutputStream zos = new ZipOutputStream(baos)) {
-            String projectFolder = toSnakeCase(diagram.getProjectName()) + "/";
+    /** Per-diagram data shared by every output path, computed once. */
+    private record Prep(
+            Map<String, String> entityIdTypes,
+            Map<String, String> tableNames,
+            Map<String, String> pkColumnNames,
+            List<Map<String, Object>> preparedEntities,
+            Map<String, Object> rootModel
+    ) {}
 
-            // Precompute helper maps for SQL rendering
-            Map<String, String> entityIdTypes = new HashMap<>();
-            Map<String, String> tableNames = new HashMap<>();
-            Map<String, String> pkColumnNames = new HashMap<>();
-            for (EntityDto entity : diagram.getEntities()) {
-                String idType = entity.getAttributes().stream()
-                        .filter(AttributeDto::isPrimaryKey)
-                        .map(AttributeDto::getType)
-                        .findFirst()
-                        .orElse("Long");
-                entityIdTypes.put(entity.getName(), idType);
-                tableNames.put(entity.getName(), entity.getTableName());
-                
-                String pkColumnName = entity.getAttributes().stream()
-                        .filter(AttributeDto::isPrimaryKey)
-                        .map(attr -> toSnakeCase(attr.getName()))
-                        .findFirst()
-                        .orElse("id");
-                pkColumnNames.put(entity.getName(), pkColumnName);
-            }
-
-            List<Map<String, Object>> preparedEntities = new ArrayList<>();
-            for (EntityDto entity : diagram.getEntities()) {
-                preparedEntities.add(prepareEntityModel(entity, diagram, entityIdTypes));
-            }
-
-            // 1. pom.xml
-            Map<String, Object> rootModel = new HashMap<>();
-            rootModel.put("basePackage", diagram.getBasePackage());
-            rootModel.put("projectName", diagram.getProjectName());
-            rootModel.put("entities", diagram.getEntities());
-            rootModel.put("relationships", diagram.getRelationships());
-            rootModel.put("entityIdTypes", entityIdTypes);
-            rootModel.put("tableNames", tableNames);
-            rootModel.put("pkColumnNames", pkColumnNames);
-            rootModel.put("preparedEntities", preparedEntities);
-            rootModel.put("openApiSupport", diagram.isOpenApiSupport());
-            rootModel.put("generateTestStubs", diagram.isGenerateTestStubs());
-            rootModel.put("flywayMigration", diagram.isFlywayMigration());
-
-            zos.putNextEntry(new ZipEntry(projectFolder + "pom.xml"));
-            renderTemplate("pom.xml.ftl", rootModel, zos);
-            zos.closeEntry();
-
-            // 2. application.properties
-            zos.putNextEntry(new ZipEntry(projectFolder + "src/main/resources/application.properties"));
-            renderTemplate("application.properties.ftl", rootModel, zos);
-            zos.closeEntry();
-
-            // 2.5. Flyway migration V1__init.sql (Conditional)
-            if (diagram.isFlywayMigration()) {
-                zos.putNextEntry(new ZipEntry(projectFolder + "src/main/resources/db/migration/V1__init.sql"));
-                renderTemplate("V1__init.sql.ftl", rootModel, zos);
-                zos.closeEntry();
-            }
-
-            // 3. Application.java
-            String packagePath = "src/main/java/" + diagram.getBasePackage().replace('.', '/') + "/";
-            zos.putNextEntry(new ZipEntry(projectFolder + packagePath + diagram.getProjectName() + "Application.java"));
-            renderTemplate("Application.java.ftl", rootModel, zos);
-            zos.closeEntry();
-
-            // 4. Exception classes
-            zos.putNextEntry(new ZipEntry(projectFolder + packagePath + "exception/ResourceNotFoundException.java"));
-            renderTemplate("ResourceNotFoundException.java.ftl", rootModel, zos);
-            zos.closeEntry();
-
-            zos.putNextEntry(new ZipEntry(projectFolder + packagePath + "exception/GlobalExceptionHandler.java"));
-            renderTemplate("GlobalExceptionHandler.java.ftl", rootModel, zos);
-            zos.closeEntry();
-
-            // 5. Generate Entity and related architecture files
-            for (int i = 0; i < diagram.getEntities().size(); i++) {
-                EntityDto entity = diagram.getEntities().get(i);
-                Map<String, Object> entityModel = preparedEntities.get(i);
-
-                // Java files paths
-                String name = entity.getName();
-                
-                // Enums (generate before Entity to ensure import compatibility)
-                @SuppressWarnings("unchecked")
-                List<Map<String, Object>> enums = (List<Map<String, Object>>) entityModel.get("enums");
-                for (Map<String, Object> enumData : enums) {
-                    zos.putNextEntry(new ZipEntry(projectFolder + packagePath + "entity/" + enumData.get("enumClassName") + ".java"));
-                    renderTemplate("Enum.java.ftl", enumData, zos);
-                    zos.closeEntry();
-                }
-
-                // Entity
-                zos.putNextEntry(new ZipEntry(projectFolder + packagePath + "entity/" + name + ".java"));
-                renderTemplate("Entity.java.ftl", entityModel, zos);
-                zos.closeEntry();
-
-                // RequestDto
-                zos.putNextEntry(new ZipEntry(projectFolder + packagePath + "dto/" + name + "RequestDto.java"));
-                renderTemplate("RequestDto.java.ftl", entityModel, zos);
-                zos.closeEntry();
-
-                // ResponseDto
-                zos.putNextEntry(new ZipEntry(projectFolder + packagePath + "dto/" + name + "ResponseDto.java"));
-                renderTemplate("ResponseDto.java.ftl", entityModel, zos);
-                zos.closeEntry();
-
-                // Mapper
-                zos.putNextEntry(new ZipEntry(projectFolder + packagePath + "mapper/" + name + "Mapper.java"));
-                renderTemplate("Mapper.java.ftl", entityModel, zos);
-                zos.closeEntry();
-
-                // Repository
-                zos.putNextEntry(new ZipEntry(projectFolder + packagePath + "repository/" + name + "Repository.java"));
-                renderTemplate("Repository.java.ftl", entityModel, zos);
-                zos.closeEntry();
-
-                // Service
-                zos.putNextEntry(new ZipEntry(projectFolder + packagePath + "service/" + name + "Service.java"));
-                renderTemplate("Service.java.ftl", entityModel, zos);
-                zos.closeEntry();
-
-                // ServiceImpl
-                zos.putNextEntry(new ZipEntry(projectFolder + packagePath + "service/impl/" + name + "ServiceImpl.java"));
-                renderTemplate("ServiceImpl.java.ftl", entityModel, zos);
-                zos.closeEntry();
-
-                // Controller
-                zos.putNextEntry(new ZipEntry(projectFolder + packagePath + "controller/" + name + "Controller.java"));
-                renderTemplate("Controller.java.ftl", entityModel, zos);
-                zos.closeEntry();
-            }
-
-            // 6. Generate Unit Test stubs if requested
-            if (diagram.isGenerateTestStubs()) {
-                for (int i = 0; i < diagram.getEntities().size(); i++) {
-                    EntityDto entity = diagram.getEntities().get(i);
-                    Map<String, Object> entityModel = preparedEntities.get(i);
-                    String name = entity.getName();
-                    zos.putNextEntry(new ZipEntry(projectFolder + "src/test/java/" + diagram.getBasePackage().replace('.', '/') + "/service/" + name + "ServiceImplTest.java"));
-                    renderTemplate("ServiceImplTest.java.ftl", entityModel, zos);
-                    zos.closeEntry();
-                }
-            }
-
-            // 7. Generate Docker / CI files if requested
-            Boolean dockerEnabled = diagram.getEnabledFeatures() != null
-                    && Boolean.TRUE.equals(diagram.getEnabledFeatures().get("dockerFile"));
-            if (dockerEnabled) {
-                String framework = getFrameworkId();
-                String projName = diagram.getProjectName();
-                zos.putNextEntry(new ZipEntry(projectFolder + "Dockerfile"));
-                zos.write(DockerFileGenerator.generateDockerfile(framework, projName).getBytes(StandardCharsets.UTF_8));
-                zos.closeEntry();
-
-                zos.putNextEntry(new ZipEntry(projectFolder + "docker-compose.yml"));
-                zos.write(DockerFileGenerator.generateDockerCompose(framework, projName).getBytes(StandardCharsets.UTF_8));
-                zos.closeEntry();
-
-                zos.putNextEntry(new ZipEntry(projectFolder + ".github/workflows/ci.yml"));
-                zos.write(DockerFileGenerator.generateGithubActionsWorkflow(framework, projName).getBytes(StandardCharsets.UTF_8));
-                zos.closeEntry();
-
-                zos.putNextEntry(new ZipEntry(projectFolder + ".env.example"));
-                zos.write(DockerFileGenerator.generateDotEnvExample(framework, projName).getBytes(StandardCharsets.UTF_8));
-                zos.closeEntry();
-            }
-        }
-        return baos.toByteArray();
-    }
-
-    @Override
-    public Map<String, String> generateFullPreview(DiagramDto diagram) throws Exception {
-        Map<String, String> preview = new LinkedHashMap<>();
-        String projectFolder = toSnakeCase(diagram.getProjectName()) + "/";
-
+    private Prep prepare(DiagramDto diagram) {
         Map<String, String> entityIdTypes = new HashMap<>();
         Map<String, String> tableNames = new HashMap<>();
         Map<String, String> pkColumnNames = new HashMap<>();
@@ -261,7 +113,7 @@ public class SpringBootCodeGenerator implements CodeGenerator {
                     .orElse("Long");
             entityIdTypes.put(entity.getName(), idType);
             tableNames.put(entity.getName(), entity.getTableName());
-            
+
             String pkColumnName = entity.getAttributes().stream()
                     .filter(AttributeDto::isPrimaryKey)
                     .map(attr -> toSnakeCase(attr.getName()))
@@ -288,111 +140,206 @@ public class SpringBootCodeGenerator implements CodeGenerator {
         rootModel.put("generateTestStubs", diagram.isGenerateTestStubs());
         rootModel.put("flywayMigration", diagram.isFlywayMigration());
 
-        preview.put(projectFolder + "pom.xml", renderTemplateToString("pom.xml.ftl", rootModel));
-        preview.put(projectFolder + "src/main/resources/application.properties", renderTemplateToString("application.properties.ftl", rootModel));
+        return new Prep(entityIdTypes, tableNames, pkColumnNames, preparedEntities, rootModel);
+    }
+
+    /** Java source root for the diagram's base package, ending with {@code /}. */
+    private String packagePathOf(DiagramDto diagram) {
+        return "src/main/java/" + diagram.getBasePackage().replace('.', '/') + "/";
+    }
+
+    /** Project root folder name inside the archive, ending with {@code /}. */
+    private String projectFolderOf(DiagramDto diagram) {
+        return toSnakeCase(diagram.getProjectName()) + "/";
+    }
+
+    /**
+     * Builds every file of the generated project, keyed by path <em>relative to the project root</em>.
+     * Single source of truth for the downloadable zip, the full preview, and the addon pipeline, so the
+     * three can never drift apart.
+     */
+    public Map<String, String> buildProjectFiles(DiagramDto diagram) throws Exception {
+        Prep prep = prepare(diagram);
+        Map<String, Object> rootModel = prep.rootModel();
+        List<Map<String, Object>> preparedEntities = prep.preparedEntities();
+        String packagePath = packagePathOf(diagram);
+
+        Map<String, String> files = new LinkedHashMap<>();
+
+        SpringServiceSupportEmitter.ServiceUsageSummary serviceUsage = SpringServiceSupportEmitter.analyze(diagram);
+        rootModel.put("hasBusinessException", serviceUsage.usesBusinessException());
+
+        // Addons declare pom dependencies and property lines before those two files are rendered,
+        // which is what lets them stay out of the shared templates entirely.
+        collectAddonContributions(diagram, prep, rootModel);
+
+        files.put("pom.xml", renderTemplateToString("pom.xml.ftl", rootModel));
+        files.put("src/main/resources/application.properties", renderTemplateToString("application.properties.ftl", rootModel));
 
         if (diagram.isFlywayMigration()) {
-            preview.put(projectFolder + "src/main/resources/db/migration/V1__init.sql", renderTemplateToString("V1__init.sql.ftl", rootModel));
+            files.put("src/main/resources/db/migration/V1__init.sql", renderTemplateToString("V1__init.sql.ftl", rootModel));
         }
 
-        String packagePath = "src/main/java/" + diagram.getBasePackage().replace('.', '/') + "/";
-        preview.put(projectFolder + packagePath + diagram.getProjectName() + "Application.java", renderTemplateToString("Application.java.ftl", rootModel));
-        preview.put(projectFolder + packagePath + "exception/ResourceNotFoundException.java", renderTemplateToString("ResourceNotFoundException.java.ftl", rootModel));
-        preview.put(projectFolder + packagePath + "exception/GlobalExceptionHandler.java", renderTemplateToString("GlobalExceptionHandler.java.ftl", rootModel));
+        files.put(packagePath + diagram.getProjectName() + "Application.java", renderTemplateToString("Application.java.ftl", rootModel));
+        files.put(packagePath + "exception/ResourceNotFoundException.java", renderTemplateToString("ResourceNotFoundException.java.ftl", rootModel));
+        files.put(packagePath + "exception/GlobalExceptionHandler.java", renderTemplateToString("GlobalExceptionHandler.java.ftl", rootModel));
+
+        boolean useServiceCodegen = diagram.getServices() != null;
+        Set<String> declaredEntityServices = new HashSet<>();
+        if (useServiceCodegen) {
+            for (ServiceSpecDto svc : diagram.getServices()) {
+                if (svc != null && "entity".equalsIgnoreCase(svc.getKind()) && svc.getEntityName() != null) {
+                    declaredEntityServices.add(svc.getEntityName());
+                }
+            }
+        }
 
         for (int i = 0; i < diagram.getEntities().size(); i++) {
             EntityDto entity = diagram.getEntities().get(i);
             Map<String, Object> entityModel = preparedEntities.get(i);
             String name = entity.getName();
 
+            // Enums first so the entity's imports always resolve.
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> enums = (List<Map<String, Object>>) entityModel.get("enums");
             for (Map<String, Object> enumData : enums) {
-                preview.put(projectFolder + packagePath + "entity/" + enumData.get("enumClassName") + ".java", renderTemplateToString("Enum.java.ftl", enumData));
+                files.put(packagePath + "entity/" + enumData.get("enumClassName") + ".java", renderTemplateToString("Enum.java.ftl", enumData));
             }
 
-            preview.put(projectFolder + packagePath + "entity/" + name + ".java", renderTemplateToString("Entity.java.ftl", entityModel));
-            preview.put(projectFolder + packagePath + "dto/" + name + "RequestDto.java", renderTemplateToString("RequestDto.java.ftl", entityModel));
-            preview.put(projectFolder + packagePath + "dto/" + name + "ResponseDto.java", renderTemplateToString("ResponseDto.java.ftl", entityModel));
-            preview.put(projectFolder + packagePath + "mapper/" + name + "Mapper.java", renderTemplateToString("Mapper.java.ftl", entityModel));
-            preview.put(projectFolder + packagePath + "repository/" + name + "Repository.java", renderTemplateToString("Repository.java.ftl", entityModel));
-            preview.put(projectFolder + packagePath + "service/" + name + "Service.java", renderTemplateToString("Service.java.ftl", entityModel));
-            preview.put(projectFolder + packagePath + "service/impl/" + name + "ServiceImpl.java", renderTemplateToString("ServiceImpl.java.ftl", entityModel));
-            preview.put(projectFolder + packagePath + "controller/" + name + "Controller.java", renderTemplateToString("Controller.java.ftl", entityModel));
+            files.put(packagePath + "entity/" + name + ".java", renderTemplateToString("Entity.java.ftl", entityModel));
+            files.put(packagePath + "dto/" + name + "RequestDto.java", renderTemplateToString("RequestDto.java.ftl", entityModel));
+            files.put(packagePath + "dto/" + name + "ResponseDto.java", renderTemplateToString("ResponseDto.java.ftl", entityModel));
+            files.put(packagePath + "mapper/" + name + "Mapper.java", renderTemplateToString("Mapper.java.ftl", entityModel));
+
+            if (!useServiceCodegen) {
+                files.put(packagePath + "repository/" + name + "Repository.java", renderTemplateToString("Repository.java.ftl", entityModel));
+                files.put(packagePath + "service/" + name + "Service.java", renderTemplateToString("Service.java.ftl", entityModel));
+                files.put(packagePath + "service/impl/" + name + "ServiceImpl.java", renderTemplateToString("ServiceImpl.java.ftl", entityModel));
+                files.put(packagePath + "controller/" + name + "Controller.java", renderTemplateToString("Controller.java.ftl", entityModel));
+            } else if (!declaredEntityServices.contains(name)) {
+                // Entity not explicitly listed in diagram.services -> fall back to standard CRUD templates
+                files.put(packagePath + "service/" + name + "Service.java", renderTemplateToString("Service.java.ftl", entityModel));
+                files.put(packagePath + "service/impl/" + name + "ServiceImpl.java", renderTemplateToString("ServiceImpl.java.ftl", entityModel));
+                files.put(packagePath + "controller/" + name + "Controller.java", renderTemplateToString("Controller.java.ftl", entityModel));
+            }
         }
 
-        if (diagram.isGenerateTestStubs()) {
+        String testPath = "src/test/java/" + diagram.getBasePackage().replace('.', '/') + "/service/";
+        if (useServiceCodegen) {
+            SpringServiceCodegen.GeneratedServicesResult svcRes =
+                    SpringServiceCodegen.generate(diagram, preparedEntities, packagePath, testPath);
+            files.putAll(svcRes.files());
+            if (diagram.isGenerateTestStubs()) {
+                for (int i = 0; i < diagram.getEntities().size(); i++) {
+                    String name = diagram.getEntities().get(i).getName();
+                    if (!declaredEntityServices.contains(name)) {
+                        files.put(testPath + name + "ServiceImplTest.java", renderTemplateToString("ServiceImplTest.java.ftl", preparedEntities.get(i)));
+                    }
+                }
+            }
+        } else if (diagram.isGenerateTestStubs()) {
             for (int i = 0; i < diagram.getEntities().size(); i++) {
-                EntityDto entity = diagram.getEntities().get(i);
-                Map<String, Object> entityModel = preparedEntities.get(i);
-                String name = entity.getName();
-                preview.put(projectFolder + "src/test/java/" + diagram.getBasePackage().replace('.', '/') + "/service/" + name + "ServiceImplTest.java", renderTemplateToString("ServiceImplTest.java.ftl", entityModel));
+                String name = diagram.getEntities().get(i).getName();
+                files.put(testPath + name + "ServiceImplTest.java", renderTemplateToString("ServiceImplTest.java.ftl", preparedEntities.get(i)));
             }
         }
 
-        Boolean dockerEnabled = diagram.getEnabledFeatures() != null
-                && Boolean.TRUE.equals(diagram.getEnabledFeatures().get("dockerFile"));
-        if (dockerEnabled) {
+        if (diagram.isFeatureEnabled("dockerFile")) {
             String framework = getFrameworkId();
             String projName = diagram.getProjectName();
-            preview.put(projectFolder + "Dockerfile", DockerFileGenerator.generateDockerfile(framework, projName));
-            preview.put(projectFolder + "docker-compose.yml", DockerFileGenerator.generateDockerCompose(framework, projName));
-            preview.put(projectFolder + ".github/workflows/ci.yml", DockerFileGenerator.generateGithubActionsWorkflow(framework, projName));
-            preview.put(projectFolder + ".env.example", DockerFileGenerator.generateDotEnvExample(framework, projName));
+            files.put("Dockerfile", DockerFileGenerator.generateDockerfile(framework, projName));
+            files.put("docker-compose.yml", DockerFileGenerator.generateDockerCompose(framework, projName));
+            files.put(".github/workflows/ci.yml", DockerFileGenerator.generateGithubActionsWorkflow(framework, projName));
+            files.put(".env.example", DockerFileGenerator.generateDotEnvExample(framework, projName));
         }
 
+        applyAddons(diagram, prep, files);
+        return files;
+    }
+
+    /** Builds the context handed to addons. {@code emitted} is the file map produced so far. */
+    private GenContext contextFor(DiagramDto diagram, Prep prep, Map<String, String> emitted) {
+        return new GenContext(
+                diagram, prep.rootModel(), prep.preparedEntities(),
+                projectFolderOf(diagram), packagePathOf(diagram),
+                prep.entityIdTypes(), prep.tableNames(), prep.pkColumnNames(),
+                Collections.unmodifiableMap(emitted), this::renderTemplateToString);
+    }
+
+    /**
+     * Gathers Maven dependencies and property lines from enabled addons into the Freemarker model,
+     * so {@code pom.xml.ftl} and {@code application.properties.ftl} need no per-feature edits.
+     */
+    private void collectAddonContributions(DiagramDto diagram, Prep prep, Map<String, Object> rootModel) {
+        List<String> deps = new ArrayList<>();
+        List<String> props = new ArrayList<>();
+        GenContext ctx = contextFor(diagram, prep, Map.of());
+        for (GeneratorAddon addon : addons) {
+            if (!addon.enabled(diagram)) continue;
+            deps.addAll(addon.mavenDependencies(ctx));
+            props.addAll(addon.applicationProperties(ctx));
+        }
+        rootModel.put("addonDependencies", String.join("\n", deps));
+        rootModel.put("addonProperties", String.join("\n", props));
+    }
+
+    /**
+     * Runs every enabled addon, in {@link GeneratorAddon#order()} order, appending its files.
+     * An addon that would clobber an existing path fails the request rather than silently winning,
+     * because a shadowed core file is almost always a bug in the addon.
+     */
+    private void applyAddons(DiagramDto diagram, Prep prep, Map<String, String> files) throws Exception {
+        for (GeneratorAddon addon : addons) {
+            if (!addon.enabled(diagram)) continue;
+            Map<String, String> contributed = addon.files(contextFor(diagram, prep, files));
+            if (contributed == null) continue;
+            for (Map.Entry<String, String> e : contributed.entrySet()) {
+                if (files.containsKey(e.getKey())) {
+                    throw new IllegalStateException(
+                            "Addon '" + addon.id() + "' would overwrite already generated file: " + e.getKey());
+                }
+                files.put(e.getKey(), e.getValue());
+            }
+        }
+    }
+
+    @Override
+    public byte[] generateZip(DiagramDto diagram) throws Exception {
+        Map<String, String> files = buildProjectFiles(diagram);
+        String projectFolder = projectFolderOf(diagram);
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try (ZipOutputStream zos = new ZipOutputStream(baos)) {
+            for (Map.Entry<String, String> file : files.entrySet()) {
+                zos.putNextEntry(new ZipEntry(projectFolder + file.getKey()));
+                zos.write(file.getValue().getBytes(StandardCharsets.UTF_8));
+                zos.closeEntry();
+            }
+        }
+        return baos.toByteArray();
+    }
+
+    @Override
+    public Map<String, String> generateFullPreview(DiagramDto diagram) throws Exception {
+        String projectFolder = projectFolderOf(diagram);
+        Map<String, String> preview = new LinkedHashMap<>();
+        for (Map.Entry<String, String> file : buildProjectFiles(diagram).entrySet()) {
+            preview.put(projectFolder + file.getKey(), file.getValue());
+        }
         return preview;
     }
 
     @Override
     public Map<String, String> generatePreview(DiagramDto diagram, String entityName) throws Exception {
+        Prep prep = prepare(diagram);
+        Map<String, Object> rootModel = prep.rootModel();
+        Map<String, String> preview = new LinkedHashMap<>();
+
         if ("__PROJECT__".equalsIgnoreCase(entityName)) {
-            Map<String, String> preview = new LinkedHashMap<>();
-
-            Map<String, String> entityIdTypes = new HashMap<>();
-            Map<String, String> tableNames = new HashMap<>();
-            Map<String, String> pkColumnNames = new HashMap<>();
-            for (EntityDto entity : diagram.getEntities()) {
-                String idType = entity.getAttributes().stream()
-                        .filter(AttributeDto::isPrimaryKey)
-                        .map(AttributeDto::getType)
-                        .findFirst()
-                        .orElse("Long");
-                entityIdTypes.put(entity.getName(), idType);
-                tableNames.put(entity.getName(), entity.getTableName());
-                
-                String pkColumnName = entity.getAttributes().stream()
-                        .filter(AttributeDto::isPrimaryKey)
-                        .map(attr -> toSnakeCase(attr.getName()))
-                        .findFirst()
-                        .orElse("id");
-                pkColumnNames.put(entity.getName(), pkColumnName);
-            }
-
-            List<Map<String, Object>> preparedEntities = new ArrayList<>();
-            for (EntityDto entity : diagram.getEntities()) {
-                preparedEntities.add(prepareEntityModel(entity, diagram, entityIdTypes));
-            }
-
-            Map<String, Object> rootModel = new HashMap<>();
-            rootModel.put("basePackage", diagram.getBasePackage());
-            rootModel.put("projectName", diagram.getProjectName());
-            rootModel.put("entities", diagram.getEntities());
-            rootModel.put("relationships", diagram.getRelationships());
-            rootModel.put("entityIdTypes", entityIdTypes);
-            rootModel.put("tableNames", tableNames);
-            rootModel.put("pkColumnNames", pkColumnNames);
-            rootModel.put("preparedEntities", preparedEntities);
-            rootModel.put("openApiSupport", diagram.isOpenApiSupport());
-            rootModel.put("generateTestStubs", diagram.isGenerateTestStubs());
-            rootModel.put("flywayMigration", diagram.isFlywayMigration());
-
+            collectAddonContributions(diagram, prep, rootModel);
             preview.put("application.properties", renderTemplateToString("application.properties.ftl", rootModel));
             preview.put("pom.xml", renderTemplateToString("pom.xml.ftl", rootModel));
 
-            Boolean dockerEnabled = diagram.getEnabledFeatures() != null
-                    && Boolean.TRUE.equals(diagram.getEnabledFeatures().get("dockerFile"));
-            if (dockerEnabled) {
+            if (diagram.isFeatureEnabled("dockerFile")) {
                 String framework = getFrameworkId();
                 String projName = diagram.getProjectName();
                 preview.put("Dockerfile", DockerFileGenerator.generateDockerfile(framework, projName));
@@ -401,54 +348,22 @@ public class SpringBootCodeGenerator implements CodeGenerator {
                 preview.put(".env.example", DockerFileGenerator.generateDotEnvExample(framework, projName));
             }
 
+            // Surface addon output in the project preview, keyed by path so it stays readable.
+            Map<String, String> addonFiles = new LinkedHashMap<>();
+            applyAddons(diagram, prep, addonFiles);
+            preview.putAll(addonFiles);
             return preview;
         }
 
-        Map<String, String> preview = new LinkedHashMap<>();
-        
-        EntityDto targetEntity = null;
-        for (EntityDto entity : diagram.getEntities()) {
-            if (entity.getName().equalsIgnoreCase(entityName)) {
-                targetEntity = entity;
-                break;
-            }
-        }
-        
-        if (targetEntity == null) {
-            throw new IllegalArgumentException("Entity not found in diagram: " + entityName);
-        }
-
-        Map<String, String> entityIdTypes = new HashMap<>();
-        Map<String, String> tableNames = new HashMap<>();
-        Map<String, String> pkColumnNames = new HashMap<>();
-        for (EntityDto entity : diagram.getEntities()) {
-            String idType = entity.getAttributes().stream()
-                    .filter(AttributeDto::isPrimaryKey)
-                    .map(AttributeDto::getType)
-                    .findFirst()
-                    .orElse("Long");
-            entityIdTypes.put(entity.getName(), idType);
-            tableNames.put(entity.getName(), entity.getTableName());
-            
-            String pkColumnName = entity.getAttributes().stream()
-                    .filter(AttributeDto::isPrimaryKey)
-                    .map(attr -> toSnakeCase(attr.getName()))
-                    .findFirst()
-                    .orElse("id");
-            pkColumnNames.put(entity.getName(), pkColumnName);
-        }
-
-        List<Map<String, Object>> preparedEntities = new ArrayList<>();
-        for (EntityDto entity : diagram.getEntities()) {
-            preparedEntities.add(prepareEntityModel(entity, diagram, entityIdTypes));
-        }
-
         Map<String, Object> entityModel = null;
-        for (Map<String, Object> model : preparedEntities) {
+        for (Map<String, Object> model : prep.preparedEntities()) {
             if (((String) model.get("name")).equalsIgnoreCase(entityName)) {
                 entityModel = model;
                 break;
             }
+        }
+        if (entityModel == null) {
+            throw new IllegalArgumentException("Entity not found in diagram: " + entityName);
         }
 
         preview.put("Entity", renderTemplateToString("Entity.java.ftl", entityModel));
@@ -464,34 +379,19 @@ public class SpringBootCodeGenerator implements CodeGenerator {
         List<Map<String, Object>> enums = (List<Map<String, Object>>) entityModel.get("enums");
         if (enums != null) {
             for (Map<String, Object> enumData : enums) {
-                String enumClassName = (String) enumData.get("enumClassName");
-                preview.put("Enum " + enumClassName, renderTemplateToString("Enum.java.ftl", enumData));
+                preview.put("Enum " + enumData.get("enumClassName"), renderTemplateToString("Enum.java.ftl", enumData));
             }
         }
 
-        // Global Flyway SQL Migration (Conditional)
         if (diagram.isFlywayMigration()) {
-            Map<String, Object> sqlModel = new HashMap<>();
-            sqlModel.put("projectName", diagram.getProjectName());
-            sqlModel.put("basePackage", diagram.getBasePackage());
-            sqlModel.put("entityIdTypes", entityIdTypes);
-            sqlModel.put("tableNames", tableNames);
-            sqlModel.put("pkColumnNames", pkColumnNames);
-            sqlModel.put("preparedEntities", preparedEntities);
-            sqlModel.put("openApiSupport", diagram.isOpenApiSupport());
-            sqlModel.put("generateTestStubs", diagram.isGenerateTestStubs());
-            sqlModel.put("flywayMigration", diagram.isFlywayMigration());
-            preview.put("Flyway SQL", renderTemplateToString("V1__init.sql.ftl", sqlModel));
+            preview.put("Flyway SQL", renderTemplateToString("V1__init.sql.ftl", rootModel));
         }
 
-        // Service Mockito Unit Test Stub (Conditional)
         if (diagram.isGenerateTestStubs()) {
             preview.put("Unit Test", renderTemplateToString("ServiceImplTest.java.ftl", entityModel));
         }
 
-        Boolean dockerEnabled = diagram.getEnabledFeatures() != null
-                && Boolean.TRUE.equals(diagram.getEnabledFeatures().get("dockerFile"));
-        if (dockerEnabled) {
+        if (diagram.isFeatureEnabled("dockerFile")) {
             String framework = getFrameworkId();
             String projName = diagram.getProjectName();
             preview.put("Dockerfile", DockerFileGenerator.generateDockerfile(framework, projName));
@@ -501,13 +401,6 @@ public class SpringBootCodeGenerator implements CodeGenerator {
         }
 
         return preview;
-    }
-
-    private void renderTemplate(String templateName, Map<String, Object> model, ZipOutputStream zos) throws Exception {
-        Template template = freemarkerConfig.getTemplate(templateName);
-        Writer writer = new OutputStreamWriter(zos, StandardCharsets.UTF_8);
-        template.process(model, writer);
-        writer.flush();
     }
 
     private String renderTemplateToString(String templateName, Map<String, Object> model) throws Exception {

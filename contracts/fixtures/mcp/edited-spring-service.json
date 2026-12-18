@@ -1,0 +1,81 @@
+{
+  "case": "edited-spring-service",
+  "project": {
+    "name": "Custom Order Service",
+    "description": "Spring Boot project with a disabled delete operation and a custom confirmOrder operation",
+    "targetFramework": "SPRING_BOOT",
+    "entityCount": 1,
+    "diagramJson": {
+      "projectName": "custom-orders",
+      "basePackage": "com.example.customorders",
+      "targetFramework": "SPRING_BOOT",
+      "entities": [
+        {
+          "name": "Order",
+          "attributes": [
+            { "name": "id", "type": "Long", "primaryKey": true, "nullable": false, "unique": true },
+            { "name": "status", "type": "Enum", "primaryKey": false, "nullable": false, "enumValues": ["PENDING", "CONFIRMED", "CANCELLED"] },
+            { "name": "amount", "type": "BigDecimal", "primaryKey": false, "nullable": false }
+          ]
+        }
+      ],
+      "relationships": [],
+      "enabledFeatures": { "openApi": true }
+    },
+    "workflowsJson": {
+      "version": 5,
+      "services": [
+        {
+          "id": "svc-order",
+          "name": "OrderService",
+          "kind": "entity",
+          "entityName": "Order",
+          "basePath": "/api/orders",
+          "enabled": true
+        }
+      ],
+      "workflows": [
+        {
+          "id": "wf-order-delete",
+          "serviceId": "svc-order",
+          "name": "deleteOrder",
+          "methodName": "deleteOrder",
+          "description": "Disabled delete operation",
+          "enabled": false,
+          "crudRole": "delete",
+          "customized": false,
+          "params": [{ "name": "id", "type": "Long", "required": true }],
+          "returnType": "void",
+          "readOnly": false,
+          "nodes": [
+            { "id": "n-start", "position": { "x": 0, "y": 0 }, "data": { "kind": "trigger.api", "title": "Start", "config": {} } }
+          ],
+          "edges": []
+        },
+        {
+          "id": "wf-order-confirm",
+          "serviceId": "svc-order",
+          "name": "confirmOrder",
+          "methodName": "confirmOrder",
+          "description": "Confirm a pending order",
+          "enabled": true,
+          "customized": true,
+          "params": [{ "name": "id", "type": "Long", "required": true }],
+          "returnType": "Order",
+          "readOnly": false,
+          "exposure": { "kind": "api", "httpMethod": "POST", "path": "/{id}/confirm" },
+          "nodes": [
+            { "id": "n1", "position": { "x": 0, "y": 0 }, "data": { "kind": "trigger.api", "title": "Start", "config": {} } },
+            { "id": "n2", "position": { "x": 200, "y": 0 }, "data": { "kind": "data.findById", "title": "Load Order", "config": { "entity": "Order", "idExpr": "id", "outputVar": "order", "notFoundMessage": "Order not found" } } },
+            { "id": "n3", "position": { "x": 400, "y": 0 }, "data": { "kind": "flow.return", "title": "Return Order", "config": { "valueExpr": "order" } } }
+          ],
+          "edges": [
+            { "id": "e1", "source": "n1", "sourceHandle": "out", "target": "n2" },
+            { "id": "e2", "source": "n2", "sourceHandle": "out", "target": "n3" }
+          ]
+        }
+      ],
+      "stateMachines": []
+    }
+  }
+}

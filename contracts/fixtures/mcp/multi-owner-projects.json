@@ -1,0 +1,17 @@
+{
+  "case": "multi-owner-projects",
+  "owners": [
+    {
+      "label": "owner-a",
+      "subject": "sub-owner-a",
+      "email": "owner-a@test.scaffy.local",
+      "projectName": "Orders API"
+    },
+    {
+      "label": "owner-b",
+      "subject": "sub-owner-b",
+      "email": "owner-b@test.scaffy.local",
+      "projectName": "Orders API"
+    }
+  ]
+}

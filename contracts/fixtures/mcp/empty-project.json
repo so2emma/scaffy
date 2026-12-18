@@ -1,0 +1,18 @@
+{
+  "case": "empty-project",
+  "project": {
+    "name": "Empty Project",
+    "description": "Empty starting design",
+    "targetFramework": "SPRING_BOOT",
+    "entityCount": 0,
+    "diagramJson": {
+      "projectName": "empty-project",
+      "basePackage": "com.example.empty",
+      "targetFramework": "SPRING_BOOT",
+      "entities": [],
+      "relationships": [],
+      "enabledFeatures": {}
+    },
+    "workflowsJson": null
+  }
+}

@@ -33,3 +33,6 @@ yarn-error.log*
 # Tool caches
 .npm/
 .eslintcache
+
+# Local coding-agent implementation plans
+/phases/

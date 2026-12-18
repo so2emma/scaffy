@@ -1,0 +1,24 @@
+{
+  "case": "malformed-workflows",
+  "project": {
+    "name": "Damaged Workflows Project",
+    "description": "Valid diagramJson with corrupted workflowsJson string",
+    "targetFramework": "SPRING_BOOT",
+    "entityCount": 1,
+    "diagramJson": {
+      "projectName": "damaged-wf",
+      "basePackage": "com.example.damaged",
+      "targetFramework": "SPRING_BOOT",
+      "entities": [
+        {
+          "name": "Item",
+          "attributes": [
+            { "name": "id", "type": "Long", "primaryKey": true, "nullable": false }
+          ]
+        }
+      ],
+      "relationships": []
+    },
+    "workflowsJsonRaw": "{not-valid-json"
+  }
+}

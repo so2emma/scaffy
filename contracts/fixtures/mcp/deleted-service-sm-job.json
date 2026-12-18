@@ -1,0 +1,101 @@
+{
+  "case": "deleted-service-state-machine-job",
+  "project": {
+    "name": "Lifecycle & Job Project",
+    "description": "Project with explicit service subset, shared state machine, and scheduled background job",
+    "targetFramework": "SPRING_BOOT",
+    "entityCount": 2,
+    "diagramJson": {
+      "projectName": "lifecycle-jobs",
+      "basePackage": "com.example.lifecycle",
+      "targetFramework": "SPRING_BOOT",
+      "entities": [
+        {
+          "name": "Ticket",
+          "attributes": [
+            { "name": "id", "type": "Long", "primaryKey": true, "nullable": false, "unique": true },
+            { "name": "status", "type": "Enum", "primaryKey": false, "nullable": false, "enumValues": ["OPEN", "IN_PROGRESS", "RESOLVED"] }
+          ]
+        },
+        {
+          "name": "AuditNote",
+          "attributes": [
+            { "name": "id", "type": "Long", "primaryKey": true, "nullable": false, "unique": true },
+            { "name": "message", "type": "String", "primaryKey": false, "nullable": false }
+          ]
+        }
+      ],
+      "relationships": [],
+      "enabledFeatures": {}
+    },
+    "workflowsJson": {
+      "version": 5,
+      "services": [
+        {
+          "id": "svc-ticket",
+          "name": "TicketService",
+          "kind": "entity",
+          "entityName": "Ticket",
+          "basePath": "/api/tickets",
+          "enabled": true
+        },
+        {
+          "id": "svc-cleanup",
+          "name": "CleanupJobService",
+          "kind": "standalone",
+          "enabled": true
+        }
+      ],
+      "workflows": [
+        {
+          "id": "wf-ticket-resolve",
+          "serviceId": "svc-ticket",
+          "name": "resolveTicket",
+          "methodName": "resolveTicket",
+          "description": "Transition ticket to RESOLVED",
+          "enabled": true,
+          "customized": true,
+          "params": [{ "name": "id", "type": "Long", "required": true }],
+          "returnType": "Ticket",
+          "nodes": [
+            { "id": "n1", "position": { "x": 0, "y": 0 }, "data": { "kind": "trigger.api", "title": "Start", "config": {} } },
+            { "id": "n2", "position": { "x": 200, "y": 0 }, "data": { "kind": "state.transition", "title": "Resolve", "config": { "stateMachineId": "sm-ticket", "targetState": "RESOLVED", "entityVar": "ticket" } } }
+          ],
+          "edges": [
+            { "id": "e1", "source": "n1", "sourceHandle": "out", "target": "n2" }
+          ]
+        },
+        {
+          "id": "wf-nightly-cleanup",
+          "serviceId": "svc-cleanup",
+          "name": "nightlyCleanup",
+          "methodName": "nightlyCleanup",
+          "description": "Scheduled nightly sweep",
+          "enabled": true,
+          "customized": true,
+          "params": [],
+          "returnType": "void",
+          "backgroundJob": { "cron": "0 0 2 * * *", "enabled": true },
+          "nodes": [
+            { "id": "j1", "position": { "x": 0, "y": 0 }, "data": { "kind": "trigger.schedule", "title": "Nightly", "config": { "cron": "0 0 2 * * *" } } }
+          ],
+          "edges": []
+        }
+      ],
+      "stateMachines": [
+        {
+          "id": "sm-ticket",
+          "name": "TicketLifecycle",
+          "entity": "Ticket",
+          "field": "status",
+          "initialState": "OPEN",
+          "transitions": [
+            { "from": "OPEN", "to": "IN_PROGRESS" },
+            { "from": "IN_PROGRESS", "to": "RESOLVED" },
+            { "from": "OPEN", "to": "RESOLVED" }
+          ]
+        }
+      ]
+    }
+  }
+}

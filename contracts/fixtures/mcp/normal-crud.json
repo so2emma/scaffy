@@ -1,0 +1,51 @@
+{
+  "case": "normal-crud",
+  "project": {
+    "name": "Orders API",
+    "description": "Standard CRUD project with Order and LineItem",
+    "targetFramework": "SPRING_BOOT",
+    "entityCount": 2,
+    "diagramJson": {
+      "projectName": "orders-api",
+      "basePackage": "com.example.orders",
+      "targetFramework": "SPRING_BOOT",
+      "entities": [
+        {
+          "name": "Order",
+          "attributes": [
+            { "name": "id", "type": "Long", "primaryKey": true, "nullable": false, "unique": true },
+            { "name": "orderNumber", "type": "String", "primaryKey": false, "nullable": false, "unique": true },
+            { "name": "total", "type": "BigDecimal", "primaryKey": false, "nullable": false },
+            { "name": "status", "type": "Enum", "primaryKey": false, "nullable": false, "enumValues": ["DRAFT", "CONFIRMED", "CANCELLED"] }
+          ]
+        },
+        {
+          "name": "LineItem",
+          "attributes": [
+            { "name": "id", "type": "Long", "primaryKey": true, "nullable": false, "unique": true },
+            { "name": "sku", "type": "String", "primaryKey": false, "nullable": false },
+            { "name": "quantity", "type": "Integer", "primaryKey": false, "nullable": false },
+            { "name": "unitPrice", "type": "BigDecimal", "primaryKey": false, "nullable": false }
+          ]
+        }
+      ],
+      "relationships": [
+        {
+          "from": "Order",
+          "to": "LineItem",
+          "type": "ONE_TO_MANY",
+          "fromField": "items",
+          "toField": "order",
+          "fromNullable": true,
+          "toNullable": false,
+          "cascade": ["PERSIST", "MERGE"]
+        }
+      ],
+      "enabledFeatures": {
+        "openApi": true,
+        "flywayMigration": true
+      }
+    },
+    "workflowsJson": null
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "case": "non-spring-with-workflow",
+  "project": {
+    "name": "Express With Visual Workflow",
+    "description": "Express target that has saved Spring visual workflows",
+    "targetFramework": "EXPRESS",
+    "entityCount": 1,
+    "diagramJson": {
+      "projectName": "express-wf",
+      "basePackage": "com.example.expresswf",
+      "targetFramework": "EXPRESS",
+      "entities": [
+        {
+          "name": "Product",
+          "attributes": [
+            { "name": "id", "type": "Long", "primaryKey": true, "nullable": false },
+            { "name": "name", "type": "String", "primaryKey": false, "nullable": false }
+          ]
+        }
+      ],
+      "relationships": []
+    },
+    "workflowsJson": {
+      "version": 5,
+      "services": [
+        { "id": "svc-product", "name": "ProductService", "kind": "entity", "entityName": "Product", "enabled": true }
+      ],
+      "workflows": [
+        { "id": "wf-1", "serviceId": "svc-product", "name": "customOp", "methodName": "customOp", "enabled": true, "customized": true, "params": [], "nodes": [], "edges": [] }
+      ],
+      "stateMachines": []
+    }
+  }
+}

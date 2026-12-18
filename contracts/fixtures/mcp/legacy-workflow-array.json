@@ -1,0 +1,32 @@
+{
+  "case": "legacy-workflow-array",
+  "project": {
+    "name": "Legacy Workflow Project",
+    "description": "Pre-v5 array workflowsJson",
+    "targetFramework": "SPRING_BOOT",
+    "entityCount": 1,
+    "diagramJson": {
+      "projectName": "legacy-wf",
+      "basePackage": "com.example.legacy",
+      "targetFramework": "SPRING_BOOT",
+      "entities": [
+        {
+          "name": "Task",
+          "attributes": [
+            { "name": "id", "type": "Long", "primaryKey": true, "nullable": false }
+          ]
+        }
+      ],
+      "relationships": []
+    },
+    "workflowsJson": [
+      {
+        "id": "legacy-wf-1",
+        "name": "processTask",
+        "entityName": "Task",
+        "nodes": [],
+        "edges": []
+      }
+    ]
+  }
+}

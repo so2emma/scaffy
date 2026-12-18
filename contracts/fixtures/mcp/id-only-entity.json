@@ -1,0 +1,25 @@
+{
+  "case": "id-only-entity",
+  "project": {
+    "name": "ID Only Entity",
+    "description": "Minimal valid entity with only a primary key",
+    "targetFramework": "SPRING_BOOT",
+    "entityCount": 1,
+    "diagramJson": {
+      "projectName": "id-only-app",
+      "basePackage": "com.example.idonly",
+      "targetFramework": "SPRING_BOOT",
+      "entities": [
+        {
+          "name": "Marker",
+          "attributes": [
+            { "name": "id", "type": "Long", "primaryKey": true, "nullable": false, "unique": true }
+          ]
+        }
+      ],
+      "relationships": [],
+      "enabledFeatures": {}
+    },
+    "workflowsJson": null
+  }
+}

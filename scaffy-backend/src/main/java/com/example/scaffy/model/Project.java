@@ -1,5 +1,6 @@
 package com.example.scaffy.model;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.CreationTimestamp;
@@ -48,6 +49,10 @@ public class Project {
     @Builder.Default
     private Integer entityCount = 0;
 
+    @Column(name = "design_revision", nullable = false)
+    @Builder.Default
+    private Long designRevision = 1L;
+
     @Column(name = "last_accessed_at")
     private OffsetDateTime lastAccessedAt;
 
@@ -57,4 +62,9 @@ public class Project {
 
     @UpdateTimestamp
     private OffsetDateTime updatedAt;
+
+    @JsonProperty("revision")
+    public String getRevision() {
+        return "r" + (designRevision != null ? designRevision : 1L);
+    }
 }

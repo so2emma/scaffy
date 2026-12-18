@@ -17,6 +17,7 @@ public class ProjectSummaryDto {
     private String targetFramework;
     private Boolean isFavorited;
     private Integer entityCount;
+    private String revision;
     private OffsetDateTime lastAccessedAt;
     private OffsetDateTime updatedAt;
     private OffsetDateTime createdAt;

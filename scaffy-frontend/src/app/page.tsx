@@ -22,6 +22,8 @@ import useWorkflowStore from '../store/useWorkflowStore';
 import { downloadProject, erdEntitiesFromGraph } from '../workflow/codegen/download';
 import { AVAILABLE_FRAMEWORKS } from '../components/FrameworkSelectorModal';
 import { useToast } from '../hooks/useToast';
+import { useProjectSync } from '../hooks/useProjectSync';
+import { ProjectSyncBanner } from '../components/ProjectSyncBanner';
 import { autoSaveCurrentProjectToCloud } from '../utils/cloudSave';
 import { PanelLeft, Folder, Database, Layers, Sun, Moon, LogIn, Loader2 } from 'lucide-react';
 
@@ -54,6 +56,7 @@ function ScaffyAppContent() {
     setIsAuthModalOpen: setIsAuthModalOpenStore,
   } = useAuthStore();
   const { showToast } = useToast();
+  useProjectSync();
 
   const validationErrors = useDiagramStore((state) => state.validationErrors);
   const setValidationErrors = useDiagramStore((state) => state.setValidationErrors);
@@ -331,6 +334,8 @@ function ScaffyAppContent() {
           isOpen={isUserTemplatesPanelOpen}
           onClose={() => setIsUserTemplatesPanelOpen(false)}
         />
+
+        <ProjectSyncBanner />
       </div>
     </div>
   );

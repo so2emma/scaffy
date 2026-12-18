@@ -168,25 +168,49 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   // Cloud Auto-save to backend
   useEffect(() => {
-    if (!user || !currentProjectId) return;
+    const authState = useAuthStore.getState();
+    if (!user || !currentProjectId || authState.isHydratingFromCloud || authState.revisionConflict) return;
     setIsCloudSaved(false);
+    const targetProjectId = currentProjectId;
     const timer = setTimeout(async () => {
+      const latestAuth = useAuthStore.getState();
+      if (latestAuth.currentProjectId !== targetProjectId || latestAuth.isHydratingFromCloud || latestAuth.revisionConflict) {
+        return;
+      }
       try {
         const schema = useDiagramStore.getState().getDiagramSchema();
         const workflowsJson = serializeWorkflowsForCloud();
-        await fetch(`${API}/api/projects/${currentProjectId}`, {
+        const res = await fetch(`${API}/api/projects/${targetProjectId}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
           body: JSON.stringify({
+            name: schema.projectName || latestAuth.currentProjectName || 'My Project',
             diagramJson: JSON.stringify(schema),
             workflowsJson: workflowsJson,
             targetFramework: schema.targetFramework,
             entityCount: schema.entities?.length ?? 0,
             versionNote: 'Auto-save',
+            ...(latestAuth.currentProjectRevision ? { expectedRevision: latestAuth.currentProjectRevision } : {}),
           }),
         });
-        setIsCloudSaved(true);
+        if (res.ok) {
+          const updated = await res.json();
+          if (useAuthStore.getState().currentProjectId === targetProjectId) {
+            useAuthStore.getState().setCurrentProjectRevision(targetProjectId, updated.revision ?? null);
+            setIsCloudSaved(true);
+          }
+        } else if (res.status === 409) {
+          const conflictBody = await res.json().catch(() => ({}));
+          if (useAuthStore.getState().currentProjectId === targetProjectId) {
+            useAuthStore.getState().setRevisionConflict({
+              projectId: targetProjectId,
+              currentRevision: conflictBody.currentRevision ?? 'unknown',
+              message: conflictBody.message ?? 'Project changed remotely. Reload or save a local copy.',
+            });
+            setIsCloudSaved(false);
+          }
+        }
       } catch (err) {
         console.error('Cloud auto-save failed:', err);
       }
@@ -209,24 +233,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (!user) return;
     if (currentProjectId) {
       setIsManualSaving(true);
+      const targetProjectId = currentProjectId;
+      const expectedRevision = useAuthStore.getState().currentProjectRevision;
       try {
         const schema = useDiagramStore.getState().getDiagramSchema();
         const workflowsJson = serializeWorkflowsForCloud();
-        const res = await fetch(`${API}/api/projects/${currentProjectId}`, {
+        const res = await fetch(`${API}/api/projects/${targetProjectId}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
           body: JSON.stringify({
+            name: schema.projectName || useAuthStore.getState().currentProjectName || 'My Project',
             diagramJson: JSON.stringify(schema),
             workflowsJson: workflowsJson,
             targetFramework: schema.targetFramework,
             entityCount: schema.entities?.length ?? 0,
             versionNote: 'Manual Save',
+            ...(expectedRevision ? { expectedRevision } : {}),
           }),
         });
         if (res.ok) {
+          const updated = await res.json();
+          useAuthStore.getState().setCurrentProjectRevision(targetProjectId, updated.revision ?? null);
           setIsCloudSaved(true);
           showToast('Project saved to cloud', 'success');
+        } else if (res.status === 409) {
+          const conflictBody = await res.json().catch(() => ({}));
+          useAuthStore.getState().setRevisionConflict({
+            projectId: targetProjectId,
+            currentRevision: conflictBody.currentRevision ?? 'unknown',
+            message: conflictBody.message ?? 'Project was updated remotely. Reload or save a copy.',
+          });
+          setIsCloudSaved(false);
+          showToast('Save conflict: project was updated remotely', 'warning');
         } else {
           showToast('Failed to save project to cloud', 'error');
         }

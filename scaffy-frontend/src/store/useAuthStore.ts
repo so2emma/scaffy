@@ -9,18 +9,30 @@ interface AuthUser {
   role: string;
 }
 
+interface RevisionConflictState {
+  projectId: string;
+  currentRevision: string;
+  message: string;
+}
+
 interface AuthState {
   user: AuthUser | null;
   isLoading: boolean;
   currentProjectId: string | null;
   currentProjectName: string | null;
+  currentProjectRevision: string | null;
+  revisionConflict: RevisionConflictState | null;
+  isHydratingFromCloud: boolean;
   isCloudSaved: boolean;       // true if diagram matches last cloud save
   lastCloudSaveTime: Date | null;
   isAuthModalOpen: boolean;
   pendingAction: (() => void) | null;
 
   setUser: (user: AuthUser | null) => void;
-  setCurrentProject: (id: string | null, name: string | null) => void;
+  setCurrentProject: (id: string | null, name: string | null, revision?: string | null) => void;
+  setCurrentProjectRevision: (projectId: string, revision: string | null) => void;
+  setRevisionConflict: (conflict: RevisionConflictState | null) => void;
+  setIsHydratingFromCloud: (hydrating: boolean) => void;
   setIsCloudSaved: (saved: boolean) => void;
   setIsAuthModalOpen: (open: boolean) => void;
   setPendingAction: (action: (() => void) | null) => void;
@@ -35,6 +47,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   isLoading: true,
   currentProjectId: null,
   currentProjectName: null,
+  currentProjectRevision: null,
+  revisionConflict: null,
+  isHydratingFromCloud: false,
   isCloudSaved: false,
   lastCloudSaveTime: null,
   isAuthModalOpen: false,
@@ -52,7 +67,20 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
 
-  setCurrentProject: (id, name) => set({ currentProjectId: id, currentProjectName: name }),
+  setCurrentProject: (id, name, revision = null) =>
+    set({
+      currentProjectId: id,
+      currentProjectName: name,
+      currentProjectRevision: revision ?? (id === get().currentProjectId ? get().currentProjectRevision : null),
+      revisionConflict: null,
+    }),
+  setCurrentProjectRevision: (projectId, revision) => {
+    if (get().currentProjectId === projectId) {
+      set({ currentProjectRevision: revision, revisionConflict: null });
+    }
+  },
+  setRevisionConflict: (conflict) => set({ revisionConflict: conflict }),
+  setIsHydratingFromCloud: (hydrating) => set({ isHydratingFromCloud: hydrating }),
   setIsCloudSaved: (saved) => set({ isCloudSaved: saved, lastCloudSaveTime: saved ? new Date() : get().lastCloudSaveTime }),
   setIsAuthModalOpen: (open) => set({ isAuthModalOpen: open }),
   setPendingAction: (action) => set({ pendingAction: action }),
@@ -94,6 +122,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   logout: async () => {
     await fetch(`${API}/api/auth/logout`, { method: 'POST', credentials: 'include' });
-    set({ user: null, currentProjectId: null, currentProjectName: null, isCloudSaved: false, pendingAction: null });
+    set({
+      user: null,
+      currentProjectId: null,
+      currentProjectName: null,
+      currentProjectRevision: null,
+      revisionConflict: null,
+      isCloudSaved: false,
+      pendingAction: null,
+    });
   },
 }));

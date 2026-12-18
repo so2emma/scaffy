@@ -149,6 +149,7 @@ export const ProjectsPanel: React.FC<ProjectsPanelProps> = ({ isOpen, onClose })
       // Overwrite existing project
       setIsSubmittingSave(true);
       try {
+        const expectedRevision = useAuthStore.getState().currentProjectRevision;
         const res = await fetch(`${API}/api/projects/${currentProjectId}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
@@ -160,12 +161,24 @@ export const ProjectsPanel: React.FC<ProjectsPanelProps> = ({ isOpen, onClose })
             targetFramework: schema.targetFramework,
             entityCount: schema.entities?.length ?? 0,
             versionNote: 'Manual Save',
+            ...(expectedRevision ? { expectedRevision } : {}),
           }),
         });
         if (res.ok) {
+          const updated = await res.json();
+          useAuthStore.getState().setCurrentProjectRevision(currentProjectId, updated.revision ?? null);
           setIsCloudSaved(true);
           showToast('Project saved to cloud', 'success');
           fetchProjects(activeTab);
+        } else if (res.status === 409) {
+          const conflictBody = await res.json().catch(() => ({}));
+          useAuthStore.getState().setRevisionConflict({
+            projectId: currentProjectId,
+            currentRevision: conflictBody.currentRevision ?? 'unknown',
+            message: conflictBody.message ?? 'Project was updated remotely.',
+          });
+          setIsCloudSaved(false);
+          showToast('Save conflict: project changed remotely', 'warning');
         } else {
           showToast('Failed to save project', 'error');
         }
@@ -210,7 +223,7 @@ export const ProjectsPanel: React.FC<ProjectsPanelProps> = ({ isOpen, onClose })
 
       if (res.ok) {
         const proj = await res.json();
-        setCurrentProject(proj.id, proj.name);
+        setCurrentProject(proj.id, proj.name, proj.revision ?? null);
         setIsCloudSaved(true);
         showToast(`Project "${proj.name}" created`, 'success');
         setIsNameModalOpen(false);
@@ -234,11 +247,16 @@ export const ProjectsPanel: React.FC<ProjectsPanelProps> = ({ isOpen, onClose })
       if (res.ok) {
         const fullProj = await res.json();
         const diagramData = JSON.parse(fullProj.diagramJson);
-        importDiagram(diagramData);
-        hydrateWorkflowsFromCloud(fullProj.workflowsJson);
-        autoLayout();
-        setCurrentProject(fullProj.id, fullProj.name);
-        setIsCloudSaved(true);
+        useAuthStore.getState().setIsHydratingFromCloud(true);
+        try {
+          importDiagram(diagramData);
+          hydrateWorkflowsFromCloud(fullProj.workflowsJson);
+          autoLayout();
+          setCurrentProject(fullProj.id, fullProj.name, fullProj.revision ?? null);
+          setIsCloudSaved(true);
+        } finally {
+          setTimeout(() => useAuthStore.getState().setIsHydratingFromCloud(false), 50);
+        }
         showToast(`Loaded project: ${fullProj.name}`, 'success');
         onClose();
       } else {
@@ -389,10 +407,16 @@ export const ProjectsPanel: React.FC<ProjectsPanelProps> = ({ isOpen, onClose })
         });
         if (projRes.ok) {
           const fullProj = await projRes.json();
-          importDiagram(JSON.parse(fullProj.diagramJson));
-          autoLayout();
-          setCurrentProject(fullProj.id, fullProj.name);
-          setIsCloudSaved(true);
+          useAuthStore.getState().setIsHydratingFromCloud(true);
+          try {
+            importDiagram(JSON.parse(fullProj.diagramJson));
+            hydrateWorkflowsFromCloud(fullProj.workflowsJson);
+            autoLayout();
+            setCurrentProject(fullProj.id, fullProj.name, fullProj.revision ?? null);
+            setIsCloudSaved(true);
+          } finally {
+            setTimeout(() => useAuthStore.getState().setIsHydratingFromCloud(false), 50);
+          }
           showToast(`Restored to version v${ver.versionNumber}`, 'success');
           setVersionHistoryProject(null);
           onClose();

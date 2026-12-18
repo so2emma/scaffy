@@ -1,0 +1,39 @@
+# Scaffy MCP Server — Production Configuration Example
+# Copy and supply real values via environment variables. Never commit live secrets.
+
+scaffy.mcp.enabled=true
+scaffy.mcp.public-base-uri=https://api.scaffy.example.com
+scaffy.mcp.frontend-base-uri=https://scaffy.example.com
+scaffy.mcp.endpoint=/mcp
+scaffy.mcp.allowed-origins[0]=https://scaffy.example.com
+
+# OAuth 2.0 Protected Resource (RFC 9728)
+scaffy.mcp.oauth.issuer=https://auth.example.com/
+scaffy.mcp.oauth.audience=https://api.scaffy.example.com/mcp
+scaffy.mcp.oauth.jwk-set-uri=https://auth.example.com/.well-known/jwks.json
+scaffy.mcp.oauth.authorization-servers[0]=https://auth.example.com/
+
+# Operational limits
+scaffy.mcp.limits.max-request-bytes=1048576
+scaffy.mcp.limits.max-preview-bytes=65536
+scaffy.mcp.limits.max-patch-operations=100
+scaffy.mcp.limits.default-page-limit=25
+scaffy.mcp.limits.max-page-limit=100
+scaffy.mcp.limits.artifact-ttl-minutes=15
+scaffy.mcp.limits.proposal-ttl-hours=24
+scaffy.mcp.limits.generation-timeout-seconds=60
+scaffy.mcp.limits.generation-concurrency=4
+scaffy.mcp.limits.max-sim-steps=200
+scaffy.mcp.limits.max-sim-loop-iterations=50
+
+# Feature gates (disable any tier independently without removing reads)
+scaffy.mcp.features.reads-enabled=true
+scaffy.mcp.features.generation-enabled=true
+scaffy.mcp.features.proposals-enabled=true
+scaffy.mcp.features.workflows-enabled=true
+scaffy.mcp.features.prompts-enabled=true
+scaffy.mcp.features.sse-enabled=true
+
+# Private temporary artifact storage
+scaffy.mcp.storage.artifact-dir=/var/lib/scaffy/mcp-artifacts
+scaffy.mcp.storage.max-total-artifact-bytes=268435456
